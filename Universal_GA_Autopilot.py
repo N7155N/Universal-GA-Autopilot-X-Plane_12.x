@@ -1,5 +1,6 @@
-"""Universal GA autopilot panel V2.8.1 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
+"""Universal GA autopilot panel V2.8.2 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
 import tkinter as tk
+from tkinter import ttk, font as tkfont
 import math
 try:
     import winsound
@@ -160,9 +161,42 @@ def subscription(idx, hz):
 def command_packet(command):
     return b'CMND\0'+(command if command.startswith('sim/') else CMD+command).encode()+b'\0'
 
+# The native Aqua button renderer ignores custom backgrounds on macOS.
+# Clam is a Tk-drawn theme and honours the same palette on every platform.
+BUTTON_STYLES = {
+    'GAInactive.TButton': ('#253348', '#eeeeee', '#354761', '#1c2839'),
+    'GAArmed.TButton':    ('#59401d', '#ffd17b', '#705124', '#493418'),
+    'GAActive.TButton':   ('#174c36', '#9af5b4', '#225e43', '#103c2a'),
+    'GADisabled.TButton': ('#253348', '#a8b5c4', '#253348', '#253348'),
+}
+
+def configure_button_styles(root, ui_family):
+    style = ttk.Style(root)
+    style.theme_use('clam')
+    for name, (bg, fg, hover, pressed) in BUTTON_STYLES.items():
+        style.configure(name, background=bg, foreground=fg,
+                        bordercolor='#64748b', lightcolor=bg, darkcolor=bg,
+                        focuscolor='#c3d4e8', font=(ui_family, 11, 'bold'),
+                        padding=(4, 2), relief='flat', anchor='center')
+        style.map(name,
+                  background=[('disabled', '#253348'), ('pressed', pressed), ('active', hover)],
+                  foreground=[('disabled', '#a8b5c4'), ('pressed', fg), ('active', fg)],
+                  bordercolor=[('focus', '#c3d4e8'), ('active', '#9aacc1')],
+                  lightcolor=[('disabled', '#253348'), ('pressed', pressed), ('active', hover)],
+                  darkcolor=[('disabled', '#253348'), ('pressed', pressed), ('active', hover)])
+    return style
+
+def autopilot_button_style(ready, mode):
+    if not ready:
+        return 'GADisabled.TButton'
+    return {2: 'GAActive.TButton', 1: 'GAArmed.TButton'}.get(mode, 'GAInactive.TButton')
+
 class Panel:
     def __init__(self):
-        self.root=tk.Tk(); self.root.title('Universal GA Autopilot • V2.8.1 UDP'); self.root.configure(bg='#101722'); self.root.attributes('-topmost',True)
+        self.root=tk.Tk(); self.root.title('Universal GA Autopilot • V2.8.2 UDP'); self.root.configure(bg='#101722'); self.root.attributes('-topmost',True)
+        self.ui_family='Segoe UI' if sys.platform.startswith('win') else tkfont.nametofont('TkDefaultFont', root=self.root).actual('family')
+        self.numeric_family='Consolas' if sys.platform.startswith('win') else tkfont.nametofont('TkFixedFont', root=self.root).actual('family')
+        self.button_style=configure_button_styles(self.root, self.ui_family)
         self.root.geometry('650x560'); self.root.minsize(620,500)
         geometry=read_json_object(CONFIG).get('geometry')
         if isinstance(geometry,str):
@@ -174,22 +208,22 @@ class Panel:
         self.sock.bind(('127.0.0.1',0)); self.sock.setblocking(False)
         self.received={}; self.last_sub=-10.; self.last_render=0.
         self.labels={}; self.actual_labels={}; self.buttons={}; self.values={}; self.dial_frames={}; self.knobs={}; self.wheel_remainder={}
-        self.status=tk.Label(self.root,text='Connecting to X-Plane…',bg='#101722',fg='#e4bd70',font=('Segoe UI',10)); self.status.pack(fill='x',pady=5)
+        self.status=tk.Label(self.root,text='Connecting to X-Plane…',bg='#101722',fg='#e4bd70',font=(self.ui_family,10)); self.status.pack(fill='x',pady=5)
         lamps=tk.Frame(self.root,bg='#141414'); lamps.pack(fill='x',padx=8,pady=4)
         self.lamps={}
         for i,name in enumerate(LAMPS):
             lamps.columnconfigure(i%5,weight=1,uniform='lamp')
-            l=tk.Label(lamps,text=name,bg='#141414',fg='#555',font=('Segoe UI',11,'bold'))
+            l=tk.Label(lamps,text=name,bg='#141414',fg='#a8b5c4',font=(self.ui_family,11,'bold'))
             l.grid(row=i//5,column=i%5,sticky='ew',pady=4); self.lamps[name]=l
-        self.nav_info=tk.Label(self.root,bg='#101722',fg='#65d5ed',font=('Segoe UI',10))
+        self.nav_info=tk.Label(self.root,bg='#101722',fg='#65d5ed',font=(self.ui_family,10))
         self.nav_info.pack(fill='x',pady=3)
         self._horn_process=None; self._horn_wav=gear_sound_path(); self.horn_on=False; self.test_until=0; self.sound_enabled=tk.BooleanVar(value=True)
         actual=tk.Frame(self.root,bg='#101722'); actual.pack(fill='x',padx=8,pady=(0,6))
         for i,(k,(caption,_)) in enumerate(ACTUAL.items()):
             actual.columnconfigure(i,weight=1,uniform='actual')
             f=tk.Frame(actual,bg='#1b2636'); f.grid(row=0,column=i,sticky='nsew',padx=3)
-            tk.Label(f,text=caption,bg='#1b2636',fg='#aeb8b2',font=('Segoe UI',9)).pack(pady=(3,0))
-            l=tk.Label(f,text='---',bg='#1b2636',fg=COLORS[k],font=('Consolas',18,'bold')); l.pack(pady=(0,3)); self.actual_labels[k]=l
+            tk.Label(f,text=caption,bg='#1b2636',fg='#aeb8b2',font=(self.ui_family,9)).pack(pady=(3,0))
+            l=tk.Label(f,text='---',bg='#1b2636',fg=COLORS[k],font=(self.numeric_family,18,'bold')); l.pack(pady=(0,3)); self.actual_labels[k]=l
             if k=='qnh':
                 self.dial_frames[f]='qnh'
                 for widget in (f,*f.winfo_children()):
@@ -206,7 +240,7 @@ class Panel:
         displays=tk.Frame(self.root,bg='#101722'); displays.pack(fill='both',expand=True,padx=8)
         for i,k in enumerate(STEPS):
             displays.columnconfigure(i,weight=1,uniform='d'); f=tk.Frame(displays,bg='#1b2636'); f.grid(row=0,column=i,sticky='nsew',padx=3)
-            tk.Label(f,text='SEL '+k,bg='#1b2636',fg='#aeb8b2').pack(); l=tk.Label(f,text='---',bg='#1b2636',fg=COLORS[k],font=('Consolas',22,'bold')); l.pack(); self.labels[k]=l
+            tk.Label(f,text='SEL '+k,bg='#1b2636',fg='#aeb8b2',font=(self.ui_family,10)).pack(); l=tk.Label(f,text='---',bg='#1b2636',fg=COLORS[k],font=(self.numeric_family,22,'bold')); l.pack(); self.labels[k]=l
             knob=tk.Canvas(f,width=48,height=48,bg='#1b2636',highlightthickness=0); knob.pack(); knob.create_oval(4,4,44,44,fill='#303437',outline='#888',width=2); knob.create_line(24,8,24,18,fill=COLORS[k],width=3)
             self.dial_frames[f]=k; self.knobs[k]=knob
             knob.bind('<Button-1>',lambda e,k=k:self.nudge(k,1,bool(e.state&1)))
@@ -224,11 +258,15 @@ class Panel:
         for group in (BUTTONS[:3],BUTTONS[3:8],BUTTONS[8:13],BUTTONS[13:]):
             row=tk.Frame(self.root,bg='#101722'); row.pack(fill='both',expand=True,padx=8,pady=3)
             for i,(label,command,state) in enumerate(group):
-                row.columnconfigure(i,weight=1,uniform='b'); b=tk.Button(row,text=label,bg='#171a1b',fg='#ddd',activebackground='#39423c',activeforeground='white',disabledforeground='#777',font=('Segoe UI',10,'bold'),command=lambda c=command:self.enqueue(('cmd',c)),state='disabled'); b.grid(row=0,column=i,sticky='nsew',padx=3); self.buttons[label]=(b,state)
-        tk.Label(self.root,text='Wheel / Shift: fine / coarse • BARO '+('Shift + secondary click: STD' if IS_MAC else 'middle click: STD'),bg='#101722',fg='#aab0b0',font=('Segoe UI',9)).pack(pady=4)
+                row.columnconfigure(i,weight=1,uniform='b')
+                b=ttk.Button(row,text=label,style='GADisabled.TButton',width=0,
+                             command=lambda c=command:self.enqueue(('cmd',c)),state='disabled')
+                b.grid(row=0,column=i,sticky='nsew',padx=3)
+                self.buttons[label]=(b,state)
+        tk.Label(self.root,text='Wheel / Shift: fine / coarse • BARO '+('Shift + secondary click: STD' if IS_MAC else 'middle click: STD'),bg='#101722',fg='#aab0b0',font=(self.ui_family,9)).pack(pady=4)
         gear_row=tk.Frame(self.root,bg='#101722')
         gear_row.pack(side='bottom',fill='x',padx=8,pady=(2,8))
-        self.gear_status=tk.Label(gear_row,text='GEAR WARNING',bg='#101722',fg='#dddddd',font=('Segoe UI',12,'bold'))
+        self.gear_status=tk.Label(gear_row,text='GEAR WARNING',bg='#101722',fg='#dddddd',font=(self.ui_family,12,'bold'))
         self.gear_status.pack(side='left',padx=8)
         self.gear_lights=tk.Canvas(gear_row,width=108,height=30,bg='#101722',highlightthickness=0)
         self.gear_lights.pack(side='right',padx=8)
@@ -377,7 +415,7 @@ class Panel:
             mode_value=v.get(f'profile:{icao}:gps_mode')
             mode=profile.get('gps_modes',{}).get(str(int(mode_value)), 'UNKNOWN') if mode_value is not None else 'UNKNOWN'
             for name,on in lamps.items():
-                self.lamps[name].config(text=name if on is not None else name+' ?',fg='#ffcf54' if on else '#555' if on is False else '#8290a4')
+                self.lamps[name].config(text=name if on is not None else name+' ?',fg='#ffcf54' if on else '#a8b5c4' if on is False else '#a5b9d6')
             src={0:'VLOC 1',1:'VLOC 2',2:'GPS'}.get(v.get('source'),'UNKNOWN') if self.ready else 'UNKNOWN'
             flag=v.get({'VLOC 1':'gs1_flag','VLOC 2':'gs2_flag'}.get(src,''))
             signal='VALID' if flag==0 else 'NO SIGNAL' if flag==1 else 'UNKNOWN'
@@ -392,7 +430,10 @@ class Panel:
                 if state in ('fd','yaw'):n=2 if n else 0
                 if state=='half' and self.ready:
                     angles=v['bank_values']; idx=int(v['bank'])-1; n=2 if 0<=idx<len(angles) and 0<angles[idx]<=max(angles)/2 else 0
-                b.config(bg='#174c36' if self.ready and n==2 else '#59401d' if self.ready and n==1 else '#253348',state='normal' if self.ready else 'disabled',fg='#78ef9b' if self.ready and n==2 else '#efbd55' if self.ready and n==1 else '#ddd')
+                new_style=autopilot_button_style(self.ready,n)
+                if b.cget('style')!=new_style:
+                    b.configure(style=new_style)
+                b.state(['!disabled'] if self.ready else ['disabled'])
     def close(self):
         if IS_MAC: self._stop_mac_horn()
         elif winsound and self.horn_on: winsound.PlaySound(None,0)
