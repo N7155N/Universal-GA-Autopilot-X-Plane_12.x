@@ -1,0 +1,77 @@
+name: Build Universal GA Autopilot
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+permissions:
+  contents: read
+concurrency:
+  group: ga-build-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Windows-x64
+            runner: windows-2022
+            architecture: x64
+          - platform: macOS-AppleSilicon
+            runner: macos-15
+            architecture: arm64
+          - platform: Linux-x64
+            runner: ubuntu-22.04
+            architecture: x64
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        if: runner.os != 'Linux'
+        with:
+          python-version: '3.12'
+          architecture: ${{ matrix.architecture }}
+      - name: Windows packaging
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check PyInstaller==6.22.3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python build.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Mac packaging
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHON="$(command -v python3)"
+          if ! "$PYTHON" -c 'import tkinter; assert tkinter.TkVersion >= 8.6'; then
+            brew install python@3.12 python-tk@3.12
+            PYTHON="$(brew --prefix python@3.12)/bin/python3.12"
+          fi
+          "$PYTHON" -m venv "$RUNNER_TEMP/ga-build"
+          "$RUNNER_TEMP/ga-build/bin/python" -m pip install --disable-pip-version-check PyInstaller==6.22.3
+          "$RUNNER_TEMP/ga-build/bin/python" build.py
+      - name: Linux packaging (Ubuntu 22.04 baseline)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-tk python3-venv
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/ga-build"
+          "$RUNNER_TEMP/ga-build/bin/python" -m pip install --disable-pip-version-check PyInstaller==6.22.3
+          "$RUNNER_TEMP/ga-build/bin/python" build.py
+      - name: Upload finished download
+        uses: actions/upload-artifact@v4
+        with:
+          name: Universal-GA-Autopilot-${{ matrix.platform }}
+          path: release/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
