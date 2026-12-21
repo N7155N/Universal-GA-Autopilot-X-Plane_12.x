@@ -1,4 +1,4 @@
-"""Universal GA autopilot panel V2.8 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
+"""Universal GA autopilot panel V2.8.1 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
 import tkinter as tk
 import math
 try:
@@ -6,7 +6,7 @@ try:
 except ImportError:
     winsound=None
 import socket, struct, json, time
-import subprocess, sys
+import subprocess, sys, os, tempfile
 from pathlib import Path
 
 IS_MAC = sys.platform == 'darwin'
@@ -58,13 +58,67 @@ OPTIONAL.update({
  'master':'sim/cockpit/electrical/battery_on',
  'native_horn':'sim/cockpit2/annunciators/gear_warning_aural',
  **{f'gear{i}':f'sim/flightmodel2/gear/deploy_ratio[{i}]' for i in range(3)}})
+# Optional settings/profile files are never required for startup.
+def read_json_object(path):
+    try:
+        value = json.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError, UnicodeError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+def load_profiles(path):
+    profiles = {}
+    for aircraft, entry in read_json_object(path).items():
+        if not isinstance(aircraft, str) or not isinstance(entry, dict):
+            continue
+        clean = dict(entry)
+        refs = entry.get('refs')
+        if isinstance(refs, dict):
+            clean['refs'] = {
+                name: ref for name, ref in refs.items()
+                if name in ('gps_mode','CPLD','ARM') and isinstance(ref,str)
+                and ref and '\0' not in ref
+                and len(ref.encode('utf-8', errors='replace')) < 400
+                and not any(0xD800 <= ord(c) <= 0xDFFF for c in ref)
+            }
+        else:
+            clean.pop('refs', None)
+        for key in ('active', 'gps_modes'):
+            if not isinstance(entry.get(key), dict):
+                clean.pop(key, None)
+        profiles[aircraft] = clean
+    return profiles
+
+def save_geometry(path, geometry):
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8',
+                                        dir=path.parent, prefix=path.name+'.',
+                                        delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump({'geometry':geometry}, stream)
+        os.replace(temporary, path)
+    except OSError:
+        if temporary:
+            try: temporary.unlink(missing_ok=True)
+            except OSError: pass
+
+def gear_sound_path():
+    # PyInstaller supplies __file__ relative to its bundle root.
+    candidates = [Path(__file__).with_name('GA_GearWarning.wav')]
+    if getattr(sys, 'frozen', False):
+        bundle = getattr(sys, '_MEIPASS', None)
+        if bundle:
+            candidates.append(Path(bundle)/'GA_GearWarning.wav')
+        if IS_MAC:
+            candidates.append(Path(sys.executable).parent.parent/'Resources'/'GA_GearWarning.wav')
+    return next((path for path in candidates if path.is_file()), None)
+
 # Optional aircraft-specific scalar datarefs, supplied by a verified aircraft profile.
-try: PROFILES=json.loads(PROFILE.read_text())
-except (OSError,ValueError): PROFILES={}
+PROFILES=load_profiles(PROFILE)
 for aircraft, profile in PROFILES.items():
     for name, path in profile.get('refs',{}).items():
-        if isinstance(path,str) and name in ('gps_mode','CPLD','ARM'):
-            OPTIONAL[f'profile:{aircraft}:{name}']=path
+        OPTIONAL[f'profile:{aircraft}:{name}']=path
 REFS.update(OPTIONAL)
 IDS = dict(enumerate(REFS, 1))
 LAMPS = ('FD','NAV','ARM','ALT','AP','HDG','APPR','CPLD','GS','GA')
@@ -108,10 +162,12 @@ def command_packet(command):
 
 class Panel:
     def __init__(self):
-        self.root=tk.Tk(); self.root.title('Universal GA Autopilot • V2.8 UDP'); self.root.configure(bg='#101722'); self.root.attributes('-topmost',True)
+        self.root=tk.Tk(); self.root.title('Universal GA Autopilot • V2.8.1 UDP'); self.root.configure(bg='#101722'); self.root.attributes('-topmost',True)
         self.root.geometry('650x560'); self.root.minsize(620,500)
-        try: self.root.geometry(json.loads(CONFIG.read_text())['geometry'])
-        except Exception: pass
+        geometry=read_json_object(CONFIG).get('geometry')
+        if isinstance(geometry,str):
+            try: self.root.geometry(geometry)
+            except (tk.TclError, ValueError): pass
         self.ready=False; self.allowed=False
         self.baro_pending=None
         self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
@@ -127,7 +183,7 @@ class Panel:
             l.grid(row=i//5,column=i%5,sticky='ew',pady=4); self.lamps[name]=l
         self.nav_info=tk.Label(self.root,bg='#101722',fg='#65d5ed',font=('Segoe UI',10))
         self.nav_info.pack(fill='x',pady=3)
-        self._horn_process=None; self.horn_on=False; self.test_until=0; self.sound_enabled=tk.BooleanVar(value=True)
+        self._horn_process=None; self._horn_wav=gear_sound_path(); self.horn_on=False; self.test_until=0; self.sound_enabled=tk.BooleanVar(value=True)
         actual=tk.Frame(self.root,bg='#101722'); actual.pack(fill='x',padx=8,pady=(0,6))
         for i,(k,(caption,_)) in enumerate(ACTUAL.items()):
             actual.columnconfigure(i,weight=1,uniform='actual')
@@ -191,23 +247,23 @@ class Panel:
             self.gear_lights.itemconfigure(dot,fill=color)
         # Native annunciation does not prove sound playback. User may disable supplemental horn.
         if IS_MAC:
-            play=bool(warning and self.sound_enabled.get())
+            play=bool(warning and self.sound_enabled.get() and self._horn_wav)
             if not play:
                 self._stop_mac_horn()
                 return
             if self._horn_process is None or self._horn_process.poll() is not None:
                 try:
                     self._horn_process=subprocess.Popen(
-                        ['/usr/bin/afplay',str(Path(__file__).with_name('GA_GearWarning.wav'))],
+                        ['/usr/bin/afplay',str(self._horn_wav)],
                         stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
                     self.horn_on=True
                 except OSError:
                     self.horn_on=False
         else:
-            play=bool(warning and self.sound_enabled.get() and winsound)
+            play=bool(warning and self.sound_enabled.get() and winsound and self._horn_wav)
             if play != self.horn_on:
                 try:
-                    if play: winsound.PlaySound(str(Path(__file__).with_name('GA_GearWarning.wav')),winsound.SND_FILENAME|winsound.SND_ASYNC|winsound.SND_LOOP)
+                    if play: winsound.PlaySound(str(self._horn_wav),winsound.SND_FILENAME|winsound.SND_ASYNC|winsound.SND_LOOP)
                     elif winsound: winsound.PlaySound(None,0)
                     self.horn_on=play
                 except RuntimeError: self.horn_on=False
@@ -344,8 +400,7 @@ class Panel:
             try: self.sock.sendto(subscription(idx,0),TARGET)
             except OSError: pass
         self.sock.close()
-        try:CONFIG.write_text(json.dumps({'geometry':self.root.geometry()}))
-        except OSError:pass
+        save_geometry(CONFIG,self.root.geometry())
         self.root.destroy()
 
 if __name__=='__main__':Panel().root.mainloop()

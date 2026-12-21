@@ -1,77 +1,112 @@
 name: Build Universal GA Autopilot
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Which native package to rebuild
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - windows
+          - macos
+          - linux
   push:
+    branches:
+      - main
     tags:
       - 'v*'
 permissions:
   contents: read
 concurrency:
-  group: ga-build-${{ github.ref }}
+  group: ga-build-${{ github.ref }}-${{ inputs.platform || 'all' }}
   cancel-in-progress: false
 jobs:
-  build:
-    name: ${{ matrix.platform }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: Windows-x64
-            runner: windows-2022
-            architecture: x64
-          - platform: macOS-AppleSilicon
-            runner: macos-15
-            architecture: arm64
-          - platform: Linux-x64
-            runner: ubuntu-22.04
-            architecture: x64
+  windows:
+    name: Windows-x64
+    if: (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[build release]'))) || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'windows'))
+    runs-on: windows-2022
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: actions/setup-python@v6
-        if: runner.os != 'Linux'
         with:
           python-version: '3.12'
-          architecture: ${{ matrix.architecture }}
-      - name: Windows packaging
-        if: runner.os == 'Windows'
+          architecture: x64
+      - name: Clean Windows build
         shell: pwsh
         run: |
           python -m pip install --disable-pip-version-check PyInstaller==6.22.3
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python build.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Mac packaging
-        if: runner.os == 'macOS'
+      - name: Finished Windows download
+        uses: actions/upload-artifact@v6
+        with:
+          name: Universal-GA-Autopilot-Windows-x64
+          path: release/*.exe
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+  macos:
+    name: macOS-AppleSilicon
+    if: (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[build release]'))) || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'macos'))
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: Clean Apple Silicon build
         shell: bash
         run: |
           set -euo pipefail
           PYTHON="$(command -v python3)"
-          if ! "$PYTHON" -c 'import tkinter; assert tkinter.TkVersion >= 8.6'; then
+          if ! "$PYTHON" -c 'import tkinter; assert tkinter.TkVersion >= 8.6; tkinter.Tcl()'; then
             brew install python@3.12 python-tk@3.12
             PYTHON="$(brew --prefix python@3.12)/bin/python3.12"
           fi
-          "$PYTHON" -m venv "$RUNNER_TEMP/ga-build"
-          "$RUNNER_TEMP/ga-build/bin/python" -m pip install --disable-pip-version-check PyInstaller==6.22.3
-          "$RUNNER_TEMP/ga-build/bin/python" build.py
-      - name: Linux packaging (Ubuntu 22.04 baseline)
-        if: runner.os == 'Linux'
+          "$PYTHON" -m venv "$RUNNER_TEMP/ga-clean"
+          "$RUNNER_TEMP/ga-clean/bin/python" -m pip install --disable-pip-version-check PyInstaller==6.22.3
+          "$RUNNER_TEMP/ga-clean/bin/python" build.py
+      - name: Finished Mac DMG
+        uses: actions/upload-artifact@v6
+        with:
+          name: Universal-GA-Autopilot-macOS-AppleSilicon
+          path: release/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+  linux:
+    name: Linux-x64
+    if: (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[build release]'))) || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'linux'))
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Clean Linux build
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y python3-tk python3-venv
-          /usr/bin/python3 -m venv "$RUNNER_TEMP/ga-build"
-          "$RUNNER_TEMP/ga-build/bin/python" -m pip install --disable-pip-version-check PyInstaller==6.22.3
-          "$RUNNER_TEMP/ga-build/bin/python" build.py
-      - name: Upload finished download
-        uses: actions/upload-artifact@v4
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/ga-clean"
+          "$RUNNER_TEMP/ga-clean/bin/python" -m pip install --disable-pip-version-check PyInstaller==6.22.3
+          "$RUNNER_TEMP/ga-clean/bin/python" build.py
+      - name: Finished Linux download
+        uses: actions/upload-artifact@v6
         with:
-          name: Universal-GA-Autopilot-${{ matrix.platform }}
-          path: release/*
+          name: Universal-GA-Autopilot-Linux-x64
+          path: release/*.tar.gz
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
