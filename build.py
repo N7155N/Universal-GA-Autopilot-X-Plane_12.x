@@ -84,7 +84,7 @@ def main():
         name=APP if osname=="Darwin" else STEM
         args=[sys.executable,"-m","PyInstaller","--noconfirm","--clean","--noupx",
               "--onedir" if osname=="Darwin" else "--onefile","--windowed",
-              "--name",name,"--add-data",WAV.name+":.",
+              "--name",name,"--add-data",str(WAV)+":.",
               "--distpath",work/"dist","--workpath",work/"build","--specpath",work]
         if osname=="Darwin":
             args += ["--target-arch","arm64","--osx-bundle-identifier","org.universalga.autopilot"]
