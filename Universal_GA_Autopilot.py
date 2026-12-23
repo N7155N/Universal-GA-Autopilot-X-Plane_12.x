@@ -1,6 +1,6 @@
-"""Universal GA autopilot panel V2.8.2 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
+"""Universal GA autopilot panel V2.9.0 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
 import tkinter as tk
-from tkinter import ttk, font as tkfont
+from tkinter import font as tkfont
 import math
 try:
     import winsound
@@ -34,7 +34,7 @@ STEPS={'IAS':(1,10,0,350),'HDG':(1,10,0,359),'ALT':(100,1000,-1000,40000),'VS':(
 DIAL_COMMANDS={'IAS':'airspeed','HDG':'heading','ALT':'altitude','VS':'vertical_speed'}
 CONFIG=Path.home()/'.c90_autopilot.json'
 PROFILE=Path.home()/'.universal_ga_profiles.json'
-COLORS={'IAS':'#55d8ff','HDG':'#e5b5ff','ALT':'#ffd166','VS':'#7ce8b1','qnh':'#ffb987','actual_ias':'#55d8ff','actual_hdg':'#e5b5ff','actual_alt':'#ffd166'}
+COLORS={'IAS':'#55d8ff','HDG':'#e0e7e8','ALT':'#ffd166','VS':'#7ce8b1','qnh':'#ffb987','actual_ias':'#55d8ff','actual_hdg':'#e0e7e8','actual_alt':'#ffd166'}
 
 # Native UDP packet formats validated in C90_UDP_Heading_Test.py.
 REFS.pop('aircraft'); REFS.pop('bank_values')
@@ -97,7 +97,7 @@ def save_geometry(path, geometry):
                                         dir=path.parent, prefix=path.name+'.',
                                         delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump({'geometry':geometry}, stream)
+            json.dump({'geometry':geometry, 'face_version':1}, stream)
         os.replace(temporary, path)
     except OSError:
         if temporary:
@@ -161,128 +161,443 @@ def subscription(idx, hz):
 def command_packet(command):
     return b'CMND\0'+(command if command.startswith('sim/') else CMD+command).encode()+b'\0'
 
-# The native Aqua button renderer ignores custom backgrounds on macOS.
-# Clam is a Tk-drawn theme and honours the same palette on every platform.
-BUTTON_STYLES = {
-    'GAInactive.TButton': ('#253348', '#eeeeee', '#354761', '#1c2839'),
-    'GAArmed.TButton':    ('#59401d', '#ffd17b', '#705124', '#493418'),
-    'GAActive.TButton':   ('#174c36', '#9af5b4', '#225e43', '#103c2a'),
-    'GADisabled.TButton': ('#253348', '#a8b5c4', '#253348', '#253348'),
+# The dark metal instrument face is drawn by Tk rather than platform-native
+# buttons, so its raised keys, readouts and layout stay consistent on Aqua,
+# Windows and Linux. No extra textures, fonts or dependencies are needed.
+FACE_BG = '#323334'
+FACE_MIN_W, FACE_MIN_H = 720, 180
+KEY_COLORS = {
+    0: ('#4b4d4e', '#e6e8e8', '#292b2c'),
+    1: ('#795a2e', '#ffe3a2', '#e7aa43'),
+    2: ('#365e44', '#c9ffda', '#5df386'),
+    -1: ('#37393a', '#999d9e', '#232526'),
 }
 
-def configure_button_styles(root, ui_family):
-    style = ttk.Style(root)
-    style.theme_use('clam')
-    for name, (bg, fg, hover, pressed) in BUTTON_STYLES.items():
-        style.configure(name, background=bg, foreground=fg,
-                        bordercolor='#64748b', lightcolor=bg, darkcolor=bg,
-                        focuscolor='#c3d4e8', font=(ui_family, 11, 'bold'),
-                        padding=(4, 2), relief='flat', anchor='center')
-        style.map(name,
-                  background=[('disabled', '#253348'), ('pressed', pressed), ('active', hover)],
-                  foreground=[('disabled', '#a8b5c4'), ('pressed', fg), ('active', fg)],
-                  bordercolor=[('focus', '#c3d4e8'), ('active', '#9aacc1')],
-                  lightcolor=[('disabled', '#253348'), ('pressed', pressed), ('active', hover)],
-                  darkcolor=[('disabled', '#253348'), ('pressed', pressed), ('active', hover)])
-    return style
+def shade(hex_color, factor):
+    values = [int(hex_color[i:i+2], 16) for i in (1,3,5)]
+    return '#' + ''.join(f'{max(0,min(255,round(v*factor))):02x}' for v in values)
 
-def autopilot_button_style(ready, mode):
-    if not ready:
-        return 'GADisabled.TButton'
-    return {2: 'GAActive.TButton', 1: 'GAArmed.TButton'}.get(mode, 'GAInactive.TButton')
+class InstrumentFace:
+    def __init__(self, panel):
+        self.panel = panel
+        self.root = panel.root
+        self.canvas = tk.Canvas(self.root, bg='#141516', bd=0, highlightthickness=0)
+        self.canvas.pack(fill='both', expand=True)
+        self.ready = False
+        self.status = 'Waiting for UDP telemetry…'
+        self.nav = ('Navigation source unknown', 'GPS mode unknown')
+        self.values = {}
+        self.lamp_values = {name:None for name in LAMPS}
+        self.modes = {label:0 for label,_,_ in BUTTONS}
+        self.gear = [None]*3
+        self.press = None
+        self.operation = None
+        self.redraw_job = None
+        self.size = None
+        self.hits = []
+        self.texts = {}
+        self.key_parts = {}
+        self.key_cache = {}
+        self.knob_parts = {}
+        self.gear_parts = {}
+        self.fonts = {}
+        self.canvas.bind('<Configure>', self.resized)
+        self.canvas.bind('<Button-1>', self.left_down)
+        self.canvas.bind('<B1-Motion>', self.drag)
+        self.canvas.bind('<ButtonRelease-1>', self.left_up)
+        self.canvas.bind('<Motion>', self.motion)
+        self.canvas.bind('<Leave>', lambda e:self.canvas.configure(cursor=''))
+        self.canvas.bind('<Button-3>', self.secondary)
+        self.canvas.bind('<Button-2>', self.middle)
+        if IS_MAC:
+            self.canvas.bind('<Control-Button-1>', self.secondary)
+        self.root.bind_all('<MouseWheel>', self.wheel)
+        self.root.bind_all('<Shift-MouseWheel>', self.wheel)
+        if IS_LINUX:
+            for event in ('<Button-4>','<Button-5>','<Shift-Button-4>','<Shift-Button-5>'):
+                self.root.bind_all(event, self.linux_wheel)
+
+    def resized(self, event):
+        if self.redraw_job is None:
+            self.redraw_job = self.root.after_idle(self.draw)
+
+    def coords(self, x, y, w=0, h=0):
+        return (x*self.sx, y*self.sy, (x+w)*self.sx, (y+h)*self.sy)
+
+    def rect(self, x, y, w, h, **kw):
+        return self.canvas.create_rectangle(*self.coords(x,y,w,h), **kw)
+
+    def line(self, points, **kw):
+        return self.canvas.create_line(*[value*([self.sx,self.sy][i%2]) for i,value in enumerate(points)], **kw)
+
+    def oval(self,x,y,w,h,**kw):
+        return self.canvas.create_oval(*self.coords(x,y,w,h), **kw)
+
+    def circle(self,cx,cy,r,**kw):
+        cx,cy=cx*self.sx,cy*self.sy
+        r*=min(self.sx,self.sy)
+        return self.canvas.create_oval(cx-r,cy-r,cx+r,cy+r,**kw)
+
+    def rounded(self,x,y,w,h,r,**kw):
+        r=min(r,w/2,h/2)
+        pts=(x+r,y,x+w-r,y,x+w,y,x+w,y+r,x+w,y+h-r,x+w,y+h,
+             x+w-r,y+h,x+r,y+h,x,y+h,x,y+h-r,x,y+r,x,y)
+        return self.canvas.create_polygon(*[v*([self.sx,self.sy][i%2]) for i,v in enumerate(pts)],
+                                          smooth=True,splinesteps=12,**kw)
+
+    def font(self, size, bold=False, mono=False):
+        px=max(8,round(size*min(self.sx,self.sy)))
+        key=(px,bold,mono)
+        if key not in self.fonts:
+            self.fonts[key]=tkfont.Font(root=self.root,
+                family=self.panel.numeric_family if mono else self.panel.ui_family,
+                size=-px,weight='bold' if bold else 'normal')
+        return self.fonts[key]
+
+    def label(self,key,x,y,value,size=12,fg='#e8e9e7',bold=False,mono=False,anchor='center',maxwidth=None):
+        f=self.font(size,bold,mono)
+        if maxwidth is not None and not key:
+            while f.measure(value)>maxwidth*self.sx and size>8:
+                size-=1; f=self.font(size,bold,mono)
+        item=self.canvas.create_text(x*self.sx,y*self.sy,text=value,fill=fg,font=f,anchor=anchor)
+        if key:
+            self.texts[key]=(item,f,None if maxwidth is None else maxwidth*self.sx)
+        return item
+
+    def set_text(self,key,value,fg=None):
+        if key not in self.texts: return
+        item,font,limit=self.texts[key]
+        value=str(value)
+        if limit is not None and font.measure(value)>limit:
+            # Long aircraft/profile names must not run into the close button.
+            while len(value)>1 and font.measure(value+'…')>limit:
+                value=value[:-1]
+            value+='…'
+        options={}
+        if self.canvas.itemcget(item,'text')!=value: options['text']=value
+        if fg and self.canvas.itemcget(item,'fill')!=fg: options['fill']=fg
+        if options: self.canvas.itemconfigure(item,**options)
+
+    def hit(self,action,x,y,w,h):
+        self.hits.append((action,self.coords(x,y,w,h)))
+
+    def at(self,x,y):
+        for action,(x1,y1,x2,y2) in reversed(self.hits):
+            if x1<=x<=x2 and y1<=y<=y2: return action
+        return None
+
+    def bezel(self):
+        w,h=self.base_w,self.base_h
+        self.rect(0,0,w,h,fill='#141516',outline='')
+        self.rounded(2,2,w-4,h-4,9,fill='#666869',outline='#777979')
+        self.rounded(4,4,w-8,h-8,8,fill=FACE_BG,outline='#161718')
+        # Subtle horizontal micro-texture, comparable to dark anodised metal.
+        for y in range(9,int(h)-8,3):
+            self.line((9,y,w-9,y),fill=('#353637' if y%2 else '#303132'))
+        self.line((13,6,w-13,6),fill='#818284')
+        self.line((10,h-6,w-10,h-6),fill='#202122')
+        # Tiny corner grip makes custom resizing discoverable.
+        for k in range(3):
+            self.line((w-8-5*k,h-7,w-7,h-8-5*k),fill='#717374')
+
+    def screen(self,x,y,w,h):
+        self.rounded(x,y,w,h,5,fill='#171819',outline='#111212')
+        self.rounded(x+2,y+2,w-4,h-4,4,fill='#080d10',outline='#555758')
+        self.line((x+7,y+h-2,x+w-7,y+h-2),fill='#68696a')
+
+    def top_row(self):
+        w=self.base_w
+        self.label('status',15,18,self.status,12,'#e2b65e',True,anchor='w',maxwidth=170 if self.compact else 140)
+        # Annunciators share a recessed black strip.
+        x=190 if self.compact else 160
+        lamp_w=(w-x-40)/len(LAMPS)
+        self.screen(x,7,w-x-40,24)
+        for i,name in enumerate(LAMPS):
+            self.label('lamp:'+name,x+(i+.5)*lamp_w,19,name,12 if self.compact else 10,
+                       '#a8adae',True,maxwidth=lamp_w-3)
+        # Close is intentionally small, inside the bezel, not a title bar.
+        self.rounded(w-32,8,22,21,4,fill='#252728',outline='#101112')
+        self.line((w-26,13,w-16,23),fill='#c8cbcb',width=max(1,round(min(self.sx,self.sy)*1.6)))
+        self.line((w-16,13,w-26,23),fill='#c8cbcb',width=max(1,round(min(self.sx,self.sy)*1.6)))
+        self.hit(('close',None),w-33,7,24,23)
+
+    def dial(self,k,x,y,w,h):
+        is_baro=k=='qnh'
+        color=COLORS[k]
+        self.screen(x,y,w,h)
+        self.label(None,x+w/2,y+10,{'IAS':'IAS · KT','HDG':'HDG · °M','ALT':'ALT · FT','VS':'VS · FPM','qnh':'BARO'}[k],
+                   11,'#bbc0bf',True)
+        if is_baro:
+            self.label('actual:qnh',x+w/2,y+29,'---',20,color,True,True,maxwidth=w-10)
+            self.label('baro_inches',x+w/2,y+47,'---',11,color,True,True,maxwidth=w-10)
+            self.label(None,x+w/2,y+h-10,'STD: middle click' if not IS_MAC else 'STD: Shift+right',9,'#aab0ae',maxwidth=w-10)
+        else:
+            if k!='VS':
+                self.label(None,x+10,y+29,'ACT',9,'#a1a8a7',True,anchor='w')
+                self.label('actual:'+{'IAS':'actual_ias','HDG':'actual_hdg','ALT':'actual_alt'}[k],
+                           x+w-9,y+29,'---',17,'#e2e6e3',True,True,anchor='e',maxwidth=w-34)
+            self.label(None,x+10,y+51,'SEL',9,'#a1a8a7',True,anchor='w')
+            self.label('sel:'+k,x+w-9,y+51,'---',23,color,True,True,anchor='e',maxwidth=w-34)
+        # Circular encoder: separate dark well, rim and highlighted inset.
+        cx=x+w/2; cy=y+h-36; r=min(21,(h-72)/2)
+        if is_baro: cy-=4
+        self.circle(cx,cy+2,r+3,fill='#020303',outline='#191b1c')
+        self.circle(cx,cy,r,fill='#858786',outline='#101112')
+        self.circle(cx,cy,r-2,fill='#313333',outline='#1b1c1c')
+        self.circle(cx,cy-1,r-5,fill='#505252',outline='#646665')
+        self.circle(cx,cy-2,r-9,fill='#444646',outline='#484a4a')
+        pointer=self.line((cx,cy-r+4,cx,cy-3),fill=color,width=max(2,round(min(self.sx,self.sy)*2)))
+        self.knob_parts[k]=(pointer,cx,cy,r)
+        self.hit(('dial',k),x,y,w,h)
+        self.hit(('knob',k),cx-r-8,cy-r-4,2*r+16,2*r+8)
+
+    def key(self,label,x,y,w,h):
+        self.rounded(x,y+3,w,h,7,fill='#0d0e0f',outline='#0a0b0c')
+        rim=self.rounded(x+1,y,w-2,h-1,7,fill='#747676',outline='#151617')
+        face=self.rounded(x+3,y+2,w-6,h-6,5,fill='#494b4c',outline='')
+        bands=[]
+        inner_h=h-7
+        for i in range(12):
+            rel=(i+.5)/12
+            d=min(rel,1-rel)*inner_h
+            inset=5-math.sqrt(max(0,25-(5-d)**2)) if d<5 else 0
+            bands.append(self.rect(x+4+inset,y+2.5+i*inner_h/12,w-8-2*inset,inner_h/12+.4,fill='#494b4c',outline=''))
+        top=self.line((x+9,y+2.5,x+w-9,y+2.5),fill='#7b7e7e')
+        bottom=self.line((x+8,y+h-4,x+w-8,y+h-4),fill='#242626')
+        led=self.rounded(x+10,y+h-8,w-20,2,1,fill='#292b2c',outline='')
+        txt=self.label(None,x+w/2,y+(h-4)/2,label,12,'#dfe1e0',True)
+        self.key_parts[label]=(rim,face,bands,top,bottom,led,txt)
+        self.hit(('key',label),x,y,w,h)
+
+    def footer(self,y):
+        w=self.base_w
+        gear_width=190
+        self.label('nav0',15,y,self.nav[0],11,'#a8d6df',anchor='w',maxwidth=w-gear_width-22)
+        self.label('nav1',15,y+15,self.nav[1],10,'#a9afad',anchor='w',maxwidth=w-gear_width-22)
+        gx=w-gear_width+3
+        self.label(None,gx,y,'GEAR WARNING',11,'#dadbd8',True,anchor='w')
+        self.hit(('horn',None),gx-3,y-9,111,22)
+        for i in range(3):
+            x=w-69+i*21
+            self.circle(x,y,9,fill='#171819',outline='#757777')
+            self.gear_parts[i]=self.circle(x,y,6,fill='#555555',outline='#242525')
+        self.label(None,w-15,y+15,'Wheel: adjust · Shift: coarse',10,'#bfc2be',anchor='e')
+
+    def draw(self):
+        self.redraw_job=None
+        w,h=self.canvas.winfo_width(),self.canvas.winfo_height()
+        if w<10 or h<10 or self.size==(w,h): return
+        self.size=(w,h)
+        self.compact=w/h>=2.65
+        self.base_w,self.base_h=(1100,232) if self.compact else (720,440)
+        self.sx,self.sy=w/self.base_w,h/self.base_h
+        self.canvas.delete('all')
+        self.hits.clear(); self.texts.clear(); self.key_parts.clear(); self.key_cache.clear()
+        self.knob_parts.clear(); self.gear_parts.clear(); self.fonts.clear()
+        self.bezel(); self.top_row()
+        keys=list(STEPS)+['qnh']
+        if self.compact:
+            dial_x=13; dial_y=39; dial_w=113; dial_h=148
+            for i,k in enumerate(keys): self.dial(k,dial_x+i*117,dial_y,dial_w,dial_h)
+            # 4 x 4 mode keys, with adequate pitch for touch/mouse operation.
+            start=606; cell_w=(self.base_w-start-12)/4; cell_h=37
+            for i,(label,_,_) in enumerate(BUTTONS):
+                self.key(label,start+(i%4)*cell_w,39+(i//4)*cell_h,cell_w-5,cell_h-5)
+            self.footer(204)
+        else:
+            dial_x=13; dial_y=39; pitch=(self.base_w-26)/5
+            for i,k in enumerate(keys): self.dial(k,dial_x+i*pitch,dial_y,pitch-5,159)
+            pitch=(self.base_w-26)/4
+            for i,(label,_,_) in enumerate(BUTTONS):
+                self.key(label,13+(i%4)*pitch,211+(i//4)*45,pitch-6,39)
+            self.footer(411)
+        self.update_face()
+
+    def update_face(self):
+        self.set_text('status',self.status,'#95e4ad' if self.ready else '#e5bf77')
+        self.set_text('nav0',self.nav[0])
+        self.set_text('nav1',self.nav[1])
+        v=self.values
+        for k in STEPS:
+            if self.ready and k in v:
+                value=f'{round(v[k]):+d}' if k=='VS' else f'{round(v[k])%360:03d}' if k=='HDG' else str(round(v[k]))
+            else: value='---'
+            self.set_text('sel:'+k,value)
+        for k in ACTUAL:
+            if not self.ready or k not in v: value='---'
+            elif k=='qnh': value=f'{v[k]*33.8638866667:.0f}'
+            elif k=='actual_hdg': value=f'{round(v[k])%360:03d}'
+            else: value=str(round(v[k]))
+            self.set_text('actual:'+k,value)
+        self.set_text('baro_inches',f'{v["qnh"]:.2f} inHg' if self.ready and 'qnh' in v else '---')
+        for k,(pointer,x,y,r) in self.knob_parts.items():
+            angle=math.radians((v.get(k,0)*33.8638866667 if k=='qnh' else v.get(k,0)/STEPS[k][0])*15) if self.ready else 0
+            scale=min(self.sx,self.sy)
+            cx,cy=x*self.sx,y*self.sy
+            self.canvas.coords(pointer,cx+(r-4)*scale*math.sin(angle),cy-(r-4)*scale*math.cos(angle),
+                               cx+3*scale*math.sin(angle),cy-3*scale*math.cos(angle))
+        for name,on in self.lamp_values.items():
+            self.set_text('lamp:'+name,name if on is not None else name+' ?',
+                          '#ffc66d' if on else '#a7adad' if on is False else '#929d9d')
+        for label in self.key_parts: self.paint_key(label)
+        for i,dot in self.gear_parts.items():
+            ratio=self.gear[i]
+            self.canvas.itemconfigure(dot,fill='#555555' if ratio is None else '#24d65a' if ratio>=0.99 else '#ed2929')
+
+    def paint_key(self,label):
+        if label not in self.key_parts: return
+        mode=self.modes.get(label,0) if self.ready else -1
+        face_color,fg,light=KEY_COLORS.get(mode,KEY_COLORS[0])
+        pressed=self.press==('key',label) and self.ready
+        if self.key_cache.get(label)==(mode,pressed): return
+        self.key_cache[label]=(mode,pressed)
+        rim,face,bands,top,bottom,led,txt=self.key_parts[label]
+        self.canvas.itemconfigure(rim,fill=shade(face_color,1.30 if not pressed else .65))
+        self.canvas.itemconfigure(face,fill=shade(face_color,.78 if pressed else 1))
+        for i,band in enumerate(bands):
+            factor=(.82 if pressed else 1)*(1.22-.33*i/(len(bands)-1))
+            self.canvas.itemconfigure(band,fill=shade(face_color,factor))
+        self.canvas.itemconfigure(top,fill=shade(face_color,.7 if pressed else 1.55))
+        self.canvas.itemconfigure(bottom,fill=shade(face_color,1.25 if pressed else .55))
+        self.canvas.itemconfigure(led,fill=light)
+        self.canvas.itemconfigure(txt,fill=fg)
+
+    def edge(self,x,y):
+        margin=7
+        w,h=self.canvas.winfo_width(),self.canvas.winfo_height()
+        return ('w' if x<margin else 'e' if x>=w-margin else '')+('n' if y<margin else 's' if y>=h-margin else '')
+
+    def motion(self,e):
+        if self.operation: return
+        edge=self.edge(e.x,e.y)
+        cursors={'w':'sb_h_double_arrow','e':'sb_h_double_arrow','n':'sb_v_double_arrow','s':'sb_v_double_arrow',
+                 'wn':'top_left_corner','en':'top_right_corner','ws':'bottom_left_corner','es':'bottom_right_corner'}
+        cursor=cursors.get(edge,'hand2' if self.at(e.x,e.y) else 'fleur')
+        try: self.canvas.configure(cursor=cursor)
+        except tk.TclError: self.canvas.configure(cursor='')
+
+    def left_down(self,e):
+        edge=self.edge(e.x,e.y)
+        action=None if edge else self.at(e.x,e.y)
+        if action:
+            kind,k=action
+            if kind=='key' and not self.ready: return 'break'
+            self.press=action
+            if kind=='key': self.paint_key(k)
+        else:
+            self.operation=(edge,e.x_root,e.y_root,self.root.winfo_x(),self.root.winfo_y(),
+                            self.canvas.winfo_width(),self.canvas.winfo_height())
+        return 'break'
+
+    def drag(self,e):
+        if not self.operation: return 'break'
+        edge,sx,sy,x,y,w,h=self.operation
+        dx,dy=e.x_root-sx,e.y_root-sy
+        if not edge:
+            x+=dx; y+=dy
+        else:
+            if 'e' in edge: w=max(FACE_MIN_W,w+dx)
+            if 's' in edge: h=max(FACE_MIN_H,h+dy)
+            if 'w' in edge:
+                new=max(FACE_MIN_W,w-dx); x+=w-new; w=new
+            if 'n' in edge:
+                new=max(FACE_MIN_H,h-dy); y+=h-new; h=new
+        # Tk's +x+y form supports negative absolute coordinates on multiple monitors.
+        self.root.geometry(f'{w}x{h}+{x}+{y}')
+        return 'break'
+
+    def left_up(self,e):
+        if self.operation:
+            self.operation=None
+            return 'break'
+        action=self.press
+        self.press=None
+        if action and action[0]=='key': self.paint_key(action[1])
+        if not action or action!=self.at(e.x,e.y): return 'break'
+        kind,k=action
+        if kind=='close': self.panel.close()
+        elif kind=='horn': self.panel.test_horn()
+        elif kind=='key':
+            command=next(c for label,c,_ in BUTTONS if label==k)
+            self.panel.enqueue(('cmd',command))
+        elif kind=='knob' or (kind=='dial' and k=='qnh'):
+            self.panel.nudge(k,1,bool(e.state&1))
+        return 'break'
+
+    def secondary(self,e):
+        self.press=None
+        action=self.at(e.x,e.y)
+        if action and action[0] in ('dial','knob'):
+            k=action[1]
+            if IS_MAC and k=='qnh' and e.state&1: self.panel.set_baro(29.92*33.8638866667)
+            else: self.panel.nudge(k,-1,bool(e.state&1))
+        return 'break'
+
+    def middle(self,e):
+        if IS_MAC: return self.secondary(e)
+        action=self.at(e.x,e.y)
+        if action and action[0] in ('dial','knob') and action[1]=='qnh':
+            self.panel.set_baro(29.92*33.8638866667)
+        return 'break'
+
+    def linux_wheel(self,e):
+        e.delta=120 if e.num==4 else -120
+        return self.wheel(e)
+
+    def wheel(self,e):
+        if not self.ready: return
+        action=self.at(e.x_root-self.canvas.winfo_rootx(),e.y_root-self.canvas.winfo_rooty())
+        if not action or action[0] not in ('dial','knob'): return
+        k=action[1]; coarse=bool(e.state&1); key=(k,coarse)
+        delta=(120 if e.delta>0 else -120) if IS_MAC and 0<abs(e.delta)<120 else e.delta
+        total=self.panel.wheel_remainder.get(key,0)+delta
+        steps=int(total/120)
+        self.panel.wheel_remainder[key]=total-steps*120
+        if steps: self.panel.nudge(k,steps,coarse)
+        return 'break'
 
 class Panel:
     def __init__(self):
-        self.root=tk.Tk(); self.root.title('Universal GA Autopilot • V2.8.2 UDP'); self.root.configure(bg='#101722'); self.root.attributes('-topmost',True)
-        self.ui_family='Segoe UI' if sys.platform.startswith('win') else tkfont.nametofont('TkDefaultFont', root=self.root).actual('family')
-        self.numeric_family='Consolas' if sys.platform.startswith('win') else tkfont.nametofont('TkFixedFont', root=self.root).actual('family')
-        self.button_style=configure_button_styles(self.root, self.ui_family)
-        self.root.geometry('650x560'); self.root.minsize(620,500)
-        geometry=read_json_object(CONFIG).get('geometry')
-        if isinstance(geometry,str):
+        self.root=tk.Tk()
+        self.root.withdraw()
+        self.root.title('Universal GA Autopilot • V2.9.0 UDP')
+        self.root.configure(bg='#141516')
+        self.root.overrideredirect(True)
+        try: self.root.attributes('-topmost',True)
+        except tk.TclError: pass
+        self.ui_family='Segoe UI' if sys.platform.startswith('win') else tkfont.nametofont('TkDefaultFont',root=self.root).actual('family')
+        self.numeric_family='Consolas' if sys.platform.startswith('win') else tkfont.nametofont('TkFixedFont',root=self.root).actual('family')
+        sw,sh=self.root.winfo_screenwidth(),self.root.winfo_screenheight()
+        width=max(FACE_MIN_W,min(1140,sw-30)); height=220
+        self.root.geometry(f'{width}x{height}+{max(0,(sw-width)//2)}+{max(0,sh-height-85)}')
+        self.root.minsize(FACE_MIN_W,FACE_MIN_H)
+        settings=read_json_object(CONFIG)
+        geometry=settings.get('geometry')
+        # Start the new design compact rather than inheriting the legacy title-bar geometry.
+        if settings.get('face_version')==1 and isinstance(geometry,str):
             try: self.root.geometry(geometry)
-            except (tk.TclError, ValueError): pass
+            except (tk.TclError,ValueError): pass
         self.ready=False; self.allowed=False
         self.baro_pending=None
         self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
         self.sock.bind(('127.0.0.1',0)); self.sock.setblocking(False)
-        self.received={}; self.last_sub=-10.; self.last_render=0.
-        self.labels={}; self.actual_labels={}; self.buttons={}; self.values={}; self.dial_frames={}; self.knobs={}; self.wheel_remainder={}
-        self.status=tk.Label(self.root,text='Connecting to X-Plane…',bg='#101722',fg='#e4bd70',font=(self.ui_family,10)); self.status.pack(fill='x',pady=5)
-        lamps=tk.Frame(self.root,bg='#141414'); lamps.pack(fill='x',padx=8,pady=4)
-        self.lamps={}
-        for i,name in enumerate(LAMPS):
-            lamps.columnconfigure(i%5,weight=1,uniform='lamp')
-            l=tk.Label(lamps,text=name,bg='#141414',fg='#a8b5c4',font=(self.ui_family,11,'bold'))
-            l.grid(row=i//5,column=i%5,sticky='ew',pady=4); self.lamps[name]=l
-        self.nav_info=tk.Label(self.root,bg='#101722',fg='#65d5ed',font=(self.ui_family,10))
-        self.nav_info.pack(fill='x',pady=3)
-        self._horn_process=None; self._horn_wav=gear_sound_path(); self.horn_on=False; self.test_until=0; self.sound_enabled=tk.BooleanVar(value=True)
-        actual=tk.Frame(self.root,bg='#101722'); actual.pack(fill='x',padx=8,pady=(0,6))
-        for i,(k,(caption,_)) in enumerate(ACTUAL.items()):
-            actual.columnconfigure(i,weight=1,uniform='actual')
-            f=tk.Frame(actual,bg='#1b2636'); f.grid(row=0,column=i,sticky='nsew',padx=3)
-            tk.Label(f,text=caption,bg='#1b2636',fg='#aeb8b2',font=(self.ui_family,9)).pack(pady=(3,0))
-            l=tk.Label(f,text='---',bg='#1b2636',fg=COLORS[k],font=(self.numeric_family,18,'bold')); l.pack(pady=(0,3)); self.actual_labels[k]=l
-            if k=='qnh':
-                self.dial_frames[f]='qnh'
-                for widget in (f,*f.winfo_children()):
-                    widget.configure(cursor='hand2')
-                    widget.bind('<Button-1>',lambda e:self.nudge('qnh',1,bool(e.state&1)))
-                    widget.bind('<Button-3>',lambda e:self.nudge('qnh',-1,bool(e.state&1)))
-                    if IS_MAC:
-                        widget.bind('<Control-Button-1>',lambda e:self.nudge('qnh',-1,bool(e.state&1)))
-                        widget.bind('<Button-2>',lambda e:self.nudge('qnh',-1,bool(e.state&1)))
-                        widget.bind('<Shift-Button-2>',lambda e:self.set_baro(29.92*33.8638866667))
-                        widget.bind('<Shift-Button-3>',lambda e:self.set_baro(29.92*33.8638866667))
-                    else:
-                        widget.bind('<Button-2>',lambda e:self.set_baro(29.92*33.8638866667))
-        displays=tk.Frame(self.root,bg='#101722'); displays.pack(fill='both',expand=True,padx=8)
-        for i,k in enumerate(STEPS):
-            displays.columnconfigure(i,weight=1,uniform='d'); f=tk.Frame(displays,bg='#1b2636'); f.grid(row=0,column=i,sticky='nsew',padx=3)
-            tk.Label(f,text='SEL '+k,bg='#1b2636',fg='#aeb8b2',font=(self.ui_family,10)).pack(); l=tk.Label(f,text='---',bg='#1b2636',fg=COLORS[k],font=(self.numeric_family,22,'bold')); l.pack(); self.labels[k]=l
-            knob=tk.Canvas(f,width=48,height=48,bg='#1b2636',highlightthickness=0); knob.pack(); knob.create_oval(4,4,44,44,fill='#303437',outline='#888',width=2); knob.create_line(24,8,24,18,fill=COLORS[k],width=3)
-            self.dial_frames[f]=k; self.knobs[k]=knob
-            knob.bind('<Button-1>',lambda e,k=k:self.nudge(k,1,bool(e.state&1)))
-            knob.bind('<Button-3>',lambda e,k=k:self.nudge(k,-1,bool(e.state&1)))
-            if IS_MAC:
-                knob.bind('<Button-2>',lambda e,k=k:self.nudge(k,-1,bool(e.state&1)))
-                knob.bind('<Control-Button-1>',lambda e,k=k:self.nudge(k,-1,bool(e.state&1)))
-        self.root.bind_all('<MouseWheel>',self.adjust)
-        self.root.bind_all('<Shift-MouseWheel>',self.adjust)
-        if IS_LINUX:
-            self.root.bind_all('<Button-4>', self.linux_wheel)
-            self.root.bind_all('<Button-5>', self.linux_wheel)
-            self.root.bind_all('<Shift-Button-4>', self.linux_wheel)
-            self.root.bind_all('<Shift-Button-5>', self.linux_wheel)
-        for group in (BUTTONS[:3],BUTTONS[3:8],BUTTONS[8:13],BUTTONS[13:]):
-            row=tk.Frame(self.root,bg='#101722'); row.pack(fill='both',expand=True,padx=8,pady=3)
-            for i,(label,command,state) in enumerate(group):
-                row.columnconfigure(i,weight=1,uniform='b')
-                b=ttk.Button(row,text=label,style='GADisabled.TButton',width=0,
-                             command=lambda c=command:self.enqueue(('cmd',c)),state='disabled')
-                b.grid(row=0,column=i,sticky='nsew',padx=3)
-                self.buttons[label]=(b,state)
-        tk.Label(self.root,text='Wheel / Shift: fine / coarse • BARO '+('Shift + secondary click: STD' if IS_MAC else 'middle click: STD'),bg='#101722',fg='#aab0b0',font=(self.ui_family,9)).pack(pady=4)
-        gear_row=tk.Frame(self.root,bg='#101722')
-        gear_row.pack(side='bottom',fill='x',padx=8,pady=(2,8))
-        self.gear_status=tk.Label(gear_row,text='GEAR WARNING',bg='#101722',fg='#dddddd',font=(self.ui_family,12,'bold'))
-        self.gear_status.pack(side='left',padx=8)
-        self.gear_lights=tk.Canvas(gear_row,width=108,height=30,bg='#101722',highlightthickness=0)
-        self.gear_lights.pack(side='right',padx=8)
-        self.gear_dots=[self.gear_lights.create_oval(x-11,4,x+11,26,fill='#555555',outline='#777777') for x in (15,54,93)]
-        self.gear_status.bind('<Button-1>',lambda e:self.test_horn())
-        self.root.protocol('WM_DELETE_WINDOW',self.close); self.poll()
+        self.received={}; self.last_sub=-10.; self.last_render=0.; self.poll_job=None
+        self.values={}; self.wheel_remainder={}
+        self._horn_process=None; self._horn_wav=gear_sound_path(); self.horn_on=False
+        self.test_until=0; self.sound_enabled=tk.BooleanVar(value=True)
+        self.face=InstrumentFace(self)
+        self.root.protocol('WM_DELETE_WINDOW',self.close)
+        self.root.bind('<Alt-F4>',lambda e:self.close())
+        if IS_MAC: self.root.bind('<Command-w>',lambda e:self.close())
+        self.root.deiconify()
+        self.poll()
     def test_horn(self):
         self.test_until=time.monotonic()+2
     def update_gear(self,v,icao):
         profile=GEAR_PROFILES.get(icao)
         test=time.monotonic()<self.test_until
         warning,reasons=gear_warning(v,profile,test)
-        for i,dot in enumerate(self.gear_dots):
-            ratio=v.get(f'gear{i}')
-            color='#555555' if ratio is None else '#24d65a' if ratio>=0.99 else '#ed2929'
-            self.gear_lights.itemconfigure(dot,fill=color)
+        self.face.gear=[v.get(f'gear{i}') for i in range(3)]
         # Native annunciation does not prove sound playback. User may disable supplemental horn.
         if IS_MAC:
             play=bool(warning and self.sound_enabled.get() and self._horn_wav)
@@ -324,21 +639,6 @@ class Panel:
         if self.ready and self.allowed:
             try: self.sock.sendto(command_packet(item[1]),TARGET)
             except OSError: self.ready=False
-    def linux_wheel(self,e):
-        e.delta = 120 if e.num == 4 else -120
-        return self.adjust(e)
-    def adjust(self,e):
-        w=self.root.winfo_containing(e.x_root,e.y_root)
-        while w is not None and w not in self.dial_frames:
-            w=getattr(w,'master',None)
-        if w is None or not self.ready: return
-        k=self.dial_frames[w]; coarse=bool(e.state&1); key=(k,coarse)
-        delta=(120 if e.delta>0 else -120) if IS_MAC and 0<abs(e.delta)<120 else e.delta
-        total=self.wheel_remainder.get(key,0)+delta
-        steps=int(total/120)
-        self.wheel_remainder[key]=total-steps*120
-        if steps: self.nudge(k,steps,coarse)
-        return 'break'
     def set_baro(self,hpa):
         if not self.ready or not self.allowed: return
         hpa=max(800,min(1100,hpa))
@@ -389,21 +689,13 @@ class Panel:
                 self.render((self.allowed,msg,v)); self.last_render=now
         except OSError as e:
             self.allowed=False; self.render((False,'UDP: '+str(e)[:70],{}))
-        self.root.after(25,self.poll)
+        self.poll_job=self.root.after(25,self.poll)
     def render(self,event):
         if event:
-            self.ready,msg,v=event; self.status.config(text=msg,fg='#78dca2' if self.ready else '#e4bd70')
-            for k,l in self.labels.items():l.config(text=(f'{round(v[k]):+d}' if k=='VS' else f'{round(v[k]):03d}' if k=='HDG' else str(round(v[k]))) if self.ready else '---')
-            if self.ready:
-                for k,knob in self.knobs.items():
-                    angle=math.radians(v[k]/STEPS[k][0]*15)
-                    knob.coords(2,24+16*math.sin(angle),24-16*math.cos(angle),24+6*math.sin(angle),24-6*math.cos(angle))
-            for k,l in self.actual_labels.items():
-                if not self.ready: text='---'
-                elif k=='qnh': text=f'{v[k]*33.8638866667:.0f}\n{v[k]:.2f} inHg'
-                elif k=='actual_hdg': text=f'{round(v[k])%360:03d}'
-                else: text=str(round(v[k]))
-                l.config(text=text)
+            self.ready,msg,v=event
+            self.face.ready=self.ready
+            self.face.status=msg
+            self.face.values=v
             icao=''.join(chr(int(v.get(f'icao{i}',0))) for i in range(4) if 32<=v.get(f'icao{i}',0)<127)
             self.update_gear(v if self.ready else {},icao)
             profile=PROFILES.get(icao,{})
@@ -414,27 +706,30 @@ class Panel:
                     lamps[name]=None if key not in v else v[key]==profile.get('active',{}).get(name,1)
             mode_value=v.get(f'profile:{icao}:gps_mode')
             mode=profile.get('gps_modes',{}).get(str(int(mode_value)), 'UNKNOWN') if mode_value is not None else 'UNKNOWN'
-            for name,on in lamps.items():
-                self.lamps[name].config(text=name if on is not None else name+' ?',fg='#ffcf54' if on else '#a8b5c4' if on is False else '#a5b9d6')
+            self.face.lamp_values=lamps
             src={0:'VLOC 1',1:'VLOC 2',2:'GPS'}.get(v.get('source'),'UNKNOWN') if self.ready else 'UNKNOWN'
             flag=v.get({'VLOC 1':'gs1_flag','VLOC 2':'gs2_flag'}.get(src,''))
             signal='VALID' if flag==0 else 'NO SIGNAL' if flag==1 else 'UNKNOWN'
             gs={0:'OFF',1:'ARMED',2:'CAPTURED'}.get(v.get('gs'),'UNKNOWN') if self.ready else 'UNKNOWN'
             gps={0:'NO',1:'YES'}.get(v.get('gps_vertical'),'UNKNOWN') if self.ready else 'UNKNOWN'
-            self.nav_info.config(text=f"{src} | Radio GS: {signal} | GS/GP: {gs}\nGPS vertical: {gps} | GPS mode: {mode} | {'PROFILE' if profile else 'GENERIC'}")
-            for label,(b,state) in self.buttons.items():
+            self.face.nav=(f"{src} | Radio GS: {signal} | GS/GP: {gs}",
+                           f"GPS vertical: {gps} | GPS mode: {mode} | {'PROFILE' if profile else 'GENERIC'}")
+            for label,_,state in BUTTONS:
                 n=v.get(state,0)
                 if state=='alt_arm':n=1 if v.get('alt')==1 else 0
                 if state=='alt':n=2 if n==2 else 0
                 if state=='ap':n=2 if v.get('servos')==1 else 0
                 if state in ('fd','yaw'):n=2 if n else 0
                 if state=='half' and self.ready:
-                    angles=v['bank_values']; idx=int(v['bank'])-1; n=2 if 0<=idx<len(angles) and 0<angles[idx]<=max(angles)/2 else 0
-                new_style=autopilot_button_style(self.ready,n)
-                if b.cget('style')!=new_style:
-                    b.configure(style=new_style)
-                b.state(['!disabled'] if self.ready else ['disabled'])
+                    angles=v['bank_values']; idx=int(v['bank'])-1
+                    n=2 if 0<=idx<len(angles) and 0<angles[idx]<=max(angles)/2 else 0
+                self.face.modes[label]=n
+            self.face.update_face()
     def close(self):
+        for pending in (self.poll_job,self.face.redraw_job):
+            if pending is not None:
+                try: self.root.after_cancel(pending)
+                except tk.TclError: pass
         if IS_MAC: self._stop_mac_horn()
         elif winsound and self.horn_on: winsound.PlaySound(None,0)
         for idx in IDS:
