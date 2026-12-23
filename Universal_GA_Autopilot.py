@@ -1,4 +1,4 @@
-"""Universal GA autopilot panel V2.9.0 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
+"""Universal GA autopilot panel V2.9.1 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
 import tkinter as tk
 from tkinter import font as tkfont
 import math
@@ -59,6 +59,38 @@ OPTIONAL.update({
  'master':'sim/cockpit/electrical/battery_on',
  'native_horn':'sim/cockpit2/annunciators/gear_warning_aural',
  **{f'gear{i}':f'sim/flightmodel2/gear/deploy_ratio[{i}]' for i in range(3)}})
+# Optional, read-only native XP12 navigation/weather values.
+RADIO_IND = 'sim/cockpit2/radios/indicators/'
+OPTIONAL.update({
+    'area_qnh_pas': 'sim/weather/aircraft/qnh_pas',
+    'nav1_dme_nm': RADIO_IND+'nav1_dme_distance_nm',
+    'nav1_dme_valid': RADIO_IND+'nav1_has_dme',
+    'nav2_dme_nm': RADIO_IND+'nav2_dme_distance_nm',
+    'nav2_dme_valid': RADIO_IND+'nav2_has_dme',
+    'gps_wpt_nm': RADIO_IND+'gps_dme_distance_nm',
+    'gps_wpt_valid': RADIO_IND+'gps_has_dme',
+})
+DISTANCE_READOUTS = (
+    ('NAV1 DME', 'nav1_dme_nm', 'nav1_dme_valid'),
+    ('NAV2 DME', 'nav2_dme_nm', 'nav2_dme_valid'),
+    ('GPS WPT', 'gps_wpt_nm', 'gps_wpt_valid'),
+)
+def format_distance(values, distance_key, validity_key):
+    """A confirmed absent signal/destination is zero; missing/stale data is unknown."""
+    valid = values.get(validity_key)
+    distance = values.get(distance_key)
+    if valid == 0:
+        return '0.0', '#858c8d'
+    if valid == 1 and distance is not None and math.isfinite(distance) and 0 <= distance < 25000:
+        return f'{distance:.1f}', '#83d6e7'
+    return '---', '#858c8d'
+
+def format_area_qnh(values):
+    pressure = values.get('area_qnh_pas')
+    if pressure is None or not math.isfinite(pressure) or not 80000 <= pressure <= 110000:
+        return 'AREA --- hPa', '#858c8d'
+    return f'AREA {pressure/100:.0f} hPa', '#83d6e7'
+
 # Optional settings/profile files are never required for startup.
 def read_json_object(path):
     try:
@@ -330,6 +362,7 @@ class InstrumentFace:
         if is_baro:
             self.label('actual:qnh',x+w/2,y+29,'---',20,color,True,True,maxwidth=w-10)
             self.label('baro_inches',x+w/2,y+47,'---',11,color,True,True,maxwidth=w-10)
+            self.label('area_qnh',x+w/2,y+66,'AREA --- hPa',11,'#83d6e7',True,True,maxwidth=w-10)
             self.label(None,x+w/2,y+h-10,'STD: middle click' if not IS_MAC else 'STD: Shift+right',9,'#aab0ae',maxwidth=w-10)
         else:
             if k!='VS':
@@ -349,6 +382,7 @@ class InstrumentFace:
         pointer=self.line((cx,cy-r+4,cx,cy-3),fill=color,width=max(2,round(min(self.sx,self.sy)*2)))
         self.knob_parts[k]=(pointer,cx,cy,r)
         self.hit(('dial',k),x,y,w,h)
+        if is_baro: self.hit(('readout','area_qnh'),x+4,y+57,w-8,18)
         self.hit(('knob',k),cx-r-8,cy-r-4,2*r+16,2*r+8)
 
     def key(self,label,x,y,w,h):
@@ -369,11 +403,24 @@ class InstrumentFace:
         self.key_parts[label]=(rim,face,bands,top,bottom,led,txt)
         self.hit(('key',label),x,y,w,h)
 
+    def distances(self,x,y,w):
+        self.screen(x,y,w,32)
+        pitch=w/3
+        for i,(caption,key,_) in enumerate(DISTANCE_READOUTS):
+            cx=x+(i+.5)*pitch
+            if i:
+                self.line((x+i*pitch,y+5,x+i*pitch,y+27),fill='#454849')
+            self.label(None,cx,y+8,caption+' · NM',9,'#a9b1b0',True,maxwidth=pitch-8)
+            self.label('dist:'+key,cx,y+22,'---',15,'#83d6e7',True,True,maxwidth=pitch-8)
+
     def footer(self,y):
         w=self.base_w
         gear_width=190
-        self.label('nav0',15,y,self.nav[0],11,'#a8d6df',anchor='w',maxwidth=w-gear_width-22)
-        self.label('nav1',15,y+15,self.nav[1],10,'#a9afad',anchor='w',maxwidth=w-gear_width-22)
+        nav_width=410 if self.compact else w-gear_width-22
+        self.label('nav0',15,y,self.nav[0],11,'#a8d6df',anchor='w',maxwidth=nav_width)
+        self.label('nav1',15,y+15,self.nav[1],10,'#a9afad',anchor='w',maxwidth=nav_width)
+        if self.compact:
+            self.distances(438,y-9,w-gear_width-448)
         gx=w-gear_width+3
         self.label(None,gx,y,'GEAR WARNING',11,'#dadbd8',True,anchor='w')
         self.hit(('horn',None),gx-3,y-9,111,22)
@@ -389,7 +436,7 @@ class InstrumentFace:
         if w<10 or h<10 or self.size==(w,h): return
         self.size=(w,h)
         self.compact=w/h>=2.65
-        self.base_w,self.base_h=(1100,232) if self.compact else (720,440)
+        self.base_w,self.base_h=(1100,232) if self.compact else (720,478)
         self.sx,self.sy=w/self.base_w,h/self.base_h
         self.canvas.delete('all')
         self.hits.clear(); self.texts.clear(); self.key_parts.clear(); self.key_cache.clear()
@@ -410,7 +457,8 @@ class InstrumentFace:
             pitch=(self.base_w-26)/4
             for i,(label,_,_) in enumerate(BUTTONS):
                 self.key(label,13+(i%4)*pitch,211+(i//4)*45,pitch-6,39)
-            self.footer(411)
+            self.distances(13,396,self.base_w-26)
+            self.footer(449)
         self.update_face()
 
     def update_face(self):
@@ -430,6 +478,12 @@ class InstrumentFace:
             else: value=str(round(v[k]))
             self.set_text('actual:'+k,value)
         self.set_text('baro_inches',f'{v["qnh"]:.2f} inHg' if self.ready and 'qnh' in v else '---')
+        readouts=v if self.ready else {}
+        area_text,area_color=format_area_qnh(readouts)
+        self.set_text('area_qnh',area_text,area_color)
+        for _,key,valid in DISTANCE_READOUTS:
+            distance_text,distance_color=format_distance(readouts,key,valid)
+            self.set_text('dist:'+key,distance_text,distance_color)
         for k,(pointer,x,y,r) in self.knob_parts.items():
             angle=math.radians((v.get(k,0)*33.8638866667 if k=='qnh' else v.get(k,0)/STEPS[k][0])*15) if self.ready else 0
             scale=min(self.sx,self.sy)
@@ -472,7 +526,8 @@ class InstrumentFace:
         edge=self.edge(e.x,e.y)
         cursors={'w':'sb_h_double_arrow','e':'sb_h_double_arrow','n':'sb_v_double_arrow','s':'sb_v_double_arrow',
                  'wn':'top_left_corner','en':'top_right_corner','ws':'bottom_left_corner','es':'bottom_right_corner'}
-        cursor=cursors.get(edge,'hand2' if self.at(e.x,e.y) else 'fleur')
+        action=self.at(e.x,e.y)
+        cursor=cursors.get(edge, '' if action and action[0]=='readout' else 'hand2' if action else 'fleur')
         try: self.canvas.configure(cursor=cursor)
         except tk.TclError: self.canvas.configure(cursor='')
 
@@ -560,7 +615,7 @@ class Panel:
     def __init__(self):
         self.root=tk.Tk()
         self.root.withdraw()
-        self.root.title('Universal GA Autopilot • V2.9.0 UDP')
+        self.root.title('Universal GA Autopilot • V2.9.1 UDP')
         self.root.configure(bg='#141516')
         self.root.overrideredirect(True)
         try: self.root.attributes('-topmost',True)
