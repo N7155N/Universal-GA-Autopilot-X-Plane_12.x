@@ -1,4 +1,4 @@
-"""Universal GA autopilot panel V2.9.1 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
+"""Universal GA autopilot panel V2.9.2 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
 import tkinter as tk
 from tkinter import font as tkfont
 import math
@@ -7,7 +7,8 @@ try:
 except ImportError:
     winsound=None
 import socket, struct, json, time
-import subprocess, sys, os, tempfile
+import subprocess, sys, os, tempfile, re, logging
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 IS_MAC = sys.platform == 'darwin'
@@ -34,6 +35,20 @@ STEPS={'IAS':(1,10,0,350),'HDG':(1,10,0,359),'ALT':(100,1000,-1000,40000),'VS':(
 DIAL_COMMANDS={'IAS':'airspeed','HDG':'heading','ALT':'altitude','VS':'vertical_speed'}
 CONFIG=Path.home()/'.c90_autopilot.json'
 PROFILE=Path.home()/'.universal_ga_profiles.json'
+LOG=Path.home()/('Library/Logs/Universal_GA_Autopilot.log' if IS_MAC else '.universal_ga_autopilot.log')
+logger=logging.getLogger('UniversalGA')
+logger.addHandler(logging.NullHandler())
+FRESH_SECONDS=3.0
+def setup_log():
+    try:
+        LOG.parent.mkdir(parents=True,exist_ok=True)
+        handler=RotatingFileHandler(LOG,maxBytes=128*1024,backupCount=1,encoding='utf-8')
+        handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+    except OSError:
+        pass
+
 COLORS={'IAS':'#55d8ff','HDG':'#e0e7e8','ALT':'#ffd166','VS':'#7ce8b1','qnh':'#ffb987','actual_ias':'#55d8ff','actual_hdg':'#e0e7e8','actual_alt':'#ffd166'}
 
 # Native UDP packet formats validated in C90_UDP_Heading_Test.py.
@@ -204,6 +219,106 @@ KEY_COLORS = {
     2: ('#365e44', '#c9ffda', '#5df386'),
     -1: ('#37393a', '#999d9e', '#232526'),
 }
+
+def native_mac_window(root):
+    # Tk's winfo_id is NOT an NSWindow pointer on Aqua. Identify our own
+    # mapped window via AppKit instead; never touch another application's windows.
+    import AppKit
+    windows=list(AppKit.NSApplication.sharedApplication().windows())
+    titled=[window for window in windows if str(window.title())==root.title()]
+    if len(titled)==1:
+        return titled[0]
+    # An override-redirect window may have an empty native title.
+    candidates=[window for window in windows if window.isVisible() and window.contentView() is not None]
+    if len(candidates)==1:
+        return candidates[0]
+    raise RuntimeError('Cannot identify the native autopilot window')
+
+def configure_mac_window(root):
+    import AppKit
+    window=native_mac_window(root)
+    behavior=int(window.collectionBehavior())
+    behavior &= ~(AppKit.NSWindowCollectionBehaviorMoveToActiveSpace |
+                  AppKit.NSWindowCollectionBehaviorFullScreenPrimary |
+                  AppKit.NSWindowCollectionBehaviorFullScreenNone)
+    required=(AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces |
+              AppKit.NSWindowCollectionBehaviorFullScreenAuxiliary)
+    window.setCollectionBehavior_(behavior | required)
+    window.setHidesOnDeactivate_(False)
+    window.setLevel_(AppKit.NSFloatingWindowLevel)
+    # Clear panel hide-on-deactivation without activating or refocusing the app.
+    if int(window.collectionBehavior()) & required != required or window.hidesOnDeactivate():
+        raise RuntimeError('macOS floating-window properties were not applied')
+    return window
+
+def screen_rectangles(root):
+    # Rectangles use Tk's top-left coordinate system, including negative
+    # positions on secondary monitors. If unavailable, use the Tk virtual root.
+    try:
+        if IS_MAC:
+            import AppKit
+            screens=list(AppKit.NSScreen.screens())
+            if screens:
+                main=screens[0].frame()
+                top=main.origin.y+main.size.height
+                return [(round(r.origin.x),round(top-r.origin.y-r.size.height),
+                         round(r.origin.x+r.size.width),round(top-r.origin.y))
+                        for r in (screen.visibleFrame() for screen in screens)]
+        elif sys.platform.startswith('win'):
+            import ctypes
+            from ctypes import wintypes
+            rectangles=[]
+            callback_type=ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HMONITOR,wintypes.HDC,
+                                              ctypes.POINTER(wintypes.RECT),wintypes.LPARAM)
+            @callback_type
+            def collect(monitor,dc,rect,data):
+                r=rect.contents
+                rectangles.append((r.left,r.top,r.right,r.bottom))
+                return True
+            enum=ctypes.windll.user32.EnumDisplayMonitors
+            enum.argtypes=[wintypes.HDC,ctypes.POINTER(wintypes.RECT),callback_type,wintypes.LPARAM]
+            enum.restype=wintypes.BOOL
+            if enum(None,None,collect,0) and rectangles:
+                return rectangles
+    except Exception:
+        logger.debug('Native screen information unavailable',exc_info=True)
+    x,y=root.winfo_vrootx(),root.winfo_vrooty()
+    return [(x,y,x+root.winfo_vrootwidth(),y+root.winfo_vrootheight())]
+
+def parse_geometry(value):
+    # Our geometry uses + followed by a signed absolute position on each axis.
+    # A legacy -offset format is intentionally not restored: reset to primary.
+    match=re.fullmatch(r'(\d+)x(\d+)\+(-?\d+)\+(-?\d+)',value) if isinstance(value,str) else None
+    if not match or any(len(part)>8 for part in match.groups()):
+        return None
+    return tuple(map(int,match.groups()))
+
+def visible_geometry(geometry, screens):
+    if geometry is None:
+        return False
+    w,h,x,y=geometry
+    if w<FACE_MIN_W or h<FACE_MIN_H or w>max(r-l for l,t,r,b in screens)*2 or h>max(b-t for l,t,r,b in screens)*2:
+        return False
+    # Ensure the top-right close button is reachable and a usable section
+    # of the instrument is visible; deliberately allow partial overlap.
+    close_x=x+w-round(w*21/(1100 if w/h>=2.65 else 720))
+    close_y=y+round(h*18/(232 if w/h>=2.65 else 478))
+    return any(l+5<=close_x<r-5 and t+5<=close_y<b-5
+               and min(x+w,r)-max(x,l)>=min(w,300)
+               and min(y+h,b)-max(y,t)>=min(h,100)
+               for l,t,r,b in screens)
+
+def default_geometry(root,screens):
+    sw,sh=root.winfo_screenwidth(),root.winfo_screenheight()
+    # Primary display in Tk coordinates; macOS uses the usable screen frame.
+    l,t,r,b=(screens[0] if IS_MAC and screens else next((rect for rect in screens if rect[0]<=0<rect[2] and rect[1]<=0<rect[3]),(0,0,sw,sh)))
+    width=max(FACE_MIN_W,min(1140,r-l-30))
+    height=220
+    return width,height,l+max(0,(r-l-width)//2),t+max(0,b-t-height-65)
+
+def geometry_string(geometry):
+    w,h,x,y=geometry
+    return f'{w}x{h}+{x}+{y}'
 
 def shade(hex_color, factor):
     values = [int(hex_color[i:i+2], 16) for i in (1,3,5)]
@@ -434,7 +549,7 @@ class InstrumentFace:
         self.redraw_job=None
         w,h=self.canvas.winfo_width(),self.canvas.winfo_height()
         if w<10 or h<10 or self.size==(w,h): return
-        self.size=(w,h)
+        self.size=None
         self.compact=w/h>=2.65
         self.base_w,self.base_h=(1100,232) if self.compact else (720,478)
         self.sx,self.sy=w/self.base_w,h/self.base_h
@@ -460,6 +575,7 @@ class InstrumentFace:
             self.distances(13,396,self.base_w-26)
             self.footer(449)
         self.update_face()
+        self.size=(w,h)
 
     def update_face(self):
         self.set_text('status',self.status,'#95e4ad' if self.ready else '#e5bf77')
@@ -615,23 +731,26 @@ class Panel:
     def __init__(self):
         self.root=tk.Tk()
         self.root.withdraw()
-        self.root.title('Universal GA Autopilot • V2.9.1 UDP')
+        self.root.title('Universal GA Autopilot • V2.9.2 UDP')
         self.root.configure(bg='#141516')
-        self.root.overrideredirect(True)
+        self.closing=False
+        self.last_error_log=-10.
+        self.last_screen_check=0.
+        self.mac_native=False
+        self.safe_window=IS_MAC and '--safe-window' in sys.argv
+        self.root.overrideredirect(not self.safe_window)
         try: self.root.attributes('-topmost',True)
-        except tk.TclError: pass
+        except tk.TclError: logger.warning('Tk topmost flag unsupported')
         self.ui_family='Segoe UI' if sys.platform.startswith('win') else tkfont.nametofont('TkDefaultFont',root=self.root).actual('family')
         self.numeric_family='Consolas' if sys.platform.startswith('win') else tkfont.nametofont('TkFixedFont',root=self.root).actual('family')
-        sw,sh=self.root.winfo_screenwidth(),self.root.winfo_screenheight()
-        width=max(FACE_MIN_W,min(1140,sw-30)); height=220
-        self.root.geometry(f'{width}x{height}+{max(0,(sw-width)//2)}+{max(0,sh-height-85)}')
-        self.root.minsize(FACE_MIN_W,FACE_MIN_H)
+        self.screens=screen_rectangles(self.root)
         settings=read_json_object(CONFIG)
-        geometry=settings.get('geometry')
-        # Start the new design compact rather than inheriting the legacy title-bar geometry.
-        if settings.get('face_version')==1 and isinstance(geometry,str):
-            try: self.root.geometry(geometry)
-            except (tk.TclError,ValueError): pass
+        geometry=parse_geometry(settings.get('geometry')) if settings.get('face_version')==1 else None
+        if not visible_geometry(geometry,self.screens):
+            if geometry is not None: logger.info('Recovering off-screen window')
+            geometry=default_geometry(self.root,self.screens)
+        self.root.geometry(geometry_string(geometry))
+        self.root.minsize(FACE_MIN_W,FACE_MIN_H)
         self.ready=False; self.allowed=False
         self.baro_pending=None
         self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
@@ -641,11 +760,95 @@ class Panel:
         self._horn_process=None; self._horn_wav=gear_sound_path(); self.horn_on=False
         self.test_until=0; self.sound_enabled=tk.BooleanVar(value=True)
         self.face=InstrumentFace(self)
+        self.root.report_callback_exception=self.callback_exception
         self.root.protocol('WM_DELETE_WINDOW',self.close)
         self.root.bind('<Alt-F4>',lambda e:self.close())
         if IS_MAC: self.root.bind('<Command-w>',lambda e:self.close())
         self.root.deiconify()
+        if IS_MAC and not self.safe_window:
+            self.root.update_idletasks()
+            self.apply_mac_window()
+            # Reapply when Aqua remaps the window, without grabbing focus.
+            self.root.bind('<Map>',self.mac_mapped,add='+')
+        logger.info('v2.9.2 started: platform=%s, Tk=%s, native_mac=%s',
+                    sys.platform,self.root.tk.call('info','patchlevel'),self.mac_native)
         self.poll()
+    def apply_mac_window(self):
+        try:
+            configure_mac_window(self.root)
+            self.mac_native=True
+        except Exception:
+            logger.exception('Native macOS window setup failed; using managed floating window')
+            self.mac_native=False
+            self.safe_window=True
+            # A visible normal window is better than an invisible borderless one.
+            self.root.withdraw()
+            self.root.overrideredirect(False)
+            self.root.deiconify()
+            try: self.root.attributes('-topmost',True)
+            except tk.TclError: pass
+    def mac_mapped(self,event):
+        if event.widget is self.root and not self.closing and not self.safe_window:
+            self.root.after_idle(self.reapply_mac_window)
+    def reapply_mac_window(self):
+        if not self.closing and not self.safe_window:
+            self.apply_mac_window()
+    def check_screen_change(self,now):
+        if now-self.last_screen_check<2: return
+        self.last_screen_check=now
+        screens=screen_rectangles(self.root)
+        if screens != self.screens and not self.face.operation:
+            self.screens=screens
+            current=(self.root.winfo_width(),self.root.winfo_height(),
+                     self.root.winfo_x(),self.root.winfo_y())
+            if not visible_geometry(current,screens):
+                self.root.geometry(geometry_string(default_geometry(self.root,screens)))
+                logger.info('Recovered window after display configuration changed')
+    def telemetry_fresh(self,now=None):
+        if now is None: now=time.monotonic()
+        return all(now-self.received.get(k,float('-inf'))<FRESH_SECONDS for k in REQUIRED)
+    def commands_allowed(self):
+        if self.closing or not self.ready or not self.allowed:
+            return False
+        if not self.telemetry_fresh():
+            self.allowed=self.ready=False
+            self.baro_pending=None
+            return False
+        return True
+    def log_error(self,context,exc_info):
+        now=time.monotonic()
+        if now-self.last_error_log>=5:
+            logger.error(context,exc_info=exc_info)
+            self.last_error_log=now
+    def invalidate(self,message):
+        self.ready=self.allowed=False
+        self.received.clear()
+        self.values.clear()
+        self.baro_pending=None
+        self.last_sub=-10.
+        self.last_render=0.
+        self.face.ready=False
+        self.face.status=message
+        self.face.values={}
+        self.face.nav=('Navigation source unknown','GPS mode unknown')
+        self.face.lamp_values={name:None for name in LAMPS}
+        self.face.gear=[None]*3
+        try:
+            self.update_gear({},'')
+        except Exception:
+            self.log_error('Error stopping gear warning',sys.exc_info())
+        try:
+            self.face.update_face()
+        except Exception:
+            self.log_error('Error clearing instrument face',sys.exc_info())
+        # Rebuild a partially drawn canvas even if its dimensions have not changed.
+        self.face.size=None
+        if self.face.redraw_job is None and not self.closing:
+            self.face.redraw_job=self.root.after(250,self.face.draw)
+    def callback_exception(self,exc,value,tb):
+        if self.closing: return
+        self.log_error('Tk callback failed',(exc,value,tb))
+        self.invalidate('Recovering connection…')
     def test_horn(self):
         self.test_until=time.monotonic()+2
     def update_gear(self,v,icao):
@@ -691,11 +894,11 @@ class Panel:
                 pass
     def enqueue(self,item):
         if item[0] != 'cmd' or item[1] not in {c for _,c,_ in BUTTONS} | {d+suffix for d in DIAL_COMMANDS.values() for suffix in ('_up','_down')}: return
-        if self.ready and self.allowed:
+        if self.commands_allowed():
             try: self.sock.sendto(command_packet(item[1]),TARGET)
             except OSError: self.ready=False
     def set_baro(self,hpa):
-        if not self.ready or not self.allowed: return
+        if not self.commands_allowed(): return
         hpa=max(800,min(1100,hpa))
         packet=struct.pack('<5sf500s',b'DREF\0',hpa/33.8638866667,REFS['qnh'].encode())
         try:
@@ -704,7 +907,7 @@ class Panel:
         except OSError:
             self.ready=False; self.baro_pending=None
     def nudge(self,k,steps,coarse):
-        if not self.ready or not self.allowed: return
+        if not self.commands_allowed(): return
         if k=='qnh':
             current=self.values[k]*33.8638866667
             if self.baro_pending and time.monotonic()-self.baro_pending[1]<0.5:
@@ -716,7 +919,10 @@ class Panel:
         for _ in range(min(abs(amount),40)):
             self.enqueue(('cmd',command))
     def poll(self):
+        self.poll_job=None
+        if self.closing: return
         now=time.monotonic()
+        delay=25
         try:
             for _ in range(200):
                 try: data,addr=self.sock.recvfrom(65535)
@@ -728,8 +934,8 @@ class Panel:
                         key=IDS[idx]; self.values[key]=value; self.received[key]=now
                         if key=='qnh' and self.baro_pending and abs(value*33.8638866667-self.baro_pending[0])<0.15:
                             self.baro_pending=None
-            fresh=all(now-self.received.get(k,-100)<3 for k in REQUIRED)
-            if (not fresh or any(now-self.received.get(k,-100)>=3 for k in OPTIONAL)) and now-self.last_sub>=2:
+            fresh=self.telemetry_fresh(now)
+            if (not fresh or any(now-self.received.get(k,float('-inf'))>=FRESH_SECONDS for k in OPTIONAL)) and now-self.last_sub>=2:
                 for idx,key in IDS.items():
                     self.sock.sendto(subscription(idx,2 if key.startswith('icao') or key.startswith('bank') else 10),TARGET)
                 self.last_sub=now
@@ -738,13 +944,18 @@ class Panel:
             self.ready=self.allowed
             if not self.ready: self.baro_pending=None
             if now-self.last_render>=.1:
-                v={k:val for k,val in self.values.items() if now-self.received.get(k,-100)<3}
+                v={k:val for k,val in self.values.items() if now-self.received.get(k,float('-inf'))<FRESH_SECONDS}
                 v['bank_values']=[v.get(f'bank{i}',0) for i in range(6)]
                 msg=f'{icao} • UDP connected' if self.allowed else ('Waiting for aircraft identification…' if fresh else 'Waiting for UDP telemetry…')
                 self.render((self.allowed,msg,v)); self.last_render=now
-        except OSError as e:
-            self.allowed=False; self.render((False,'UDP: '+str(e)[:70],{}))
-        self.poll_job=self.root.after(25,self.poll)
+            self.check_screen_change(now)
+        except Exception:
+            self.log_error('Telemetry/update loop failed',sys.exc_info())
+            delay=250
+            self.invalidate('Recovering connection…')
+        finally:
+            if not self.closing:
+                self.poll_job=self.root.after(delay,self.poll)
     def render(self,event):
         if event:
             self.ready,msg,v=event
@@ -781,17 +992,63 @@ class Panel:
                 self.face.modes[label]=n
             self.face.update_face()
     def close(self):
+        if self.closing: return
+        self.closing=True
+        self.allowed=self.ready=False
         for pending in (self.poll_job,self.face.redraw_job):
             if pending is not None:
                 try: self.root.after_cancel(pending)
                 except tk.TclError: pass
-        if IS_MAC: self._stop_mac_horn()
-        elif winsound and self.horn_on: winsound.PlaySound(None,0)
+        try:
+            if IS_MAC: self._stop_mac_horn()
+            elif winsound and self.horn_on: winsound.PlaySound(None,0)
+        except Exception:
+            logger.exception('Error stopping gear warning at exit')
         for idx in IDS:
             try: self.sock.sendto(subscription(idx,0),TARGET)
             except OSError: pass
         self.sock.close()
-        save_geometry(CONFIG,self.root.geometry())
+        save_geometry(CONFIG,geometry_string((self.root.winfo_width(),self.root.winfo_height(),self.root.winfo_x(),self.root.winfo_y())))
         self.root.destroy()
 
-if __name__=='__main__':Panel().root.mainloop()
+def native_smoke_test(folder):
+    # Internal build check: real bundled GUI and AppKit, isolated settings/UDP.
+    # Not a required user step and never sends commands to X-Plane.
+    global CONFIG,LOG,TARGET
+    CONFIG=Path(folder)/'smoke-settings.json'
+    LOG=Path(folder)/'smoke.log'
+    setup_log()
+    server=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+    server.bind(('127.0.0.1',0))
+    TARGET=server.getsockname()
+    panel=None
+    try:
+        panel=Panel()
+        panel.root.update()
+        if not panel.root.winfo_viewable() or not panel.root.overrideredirect():
+            raise RuntimeError('Bundled instrument window is not visible/borderless')
+        if len(panel.face.key_parts)!=len(BUTTONS):
+            raise RuntimeError('Bundled instrument did not draw')
+        if IS_MAC and not panel.mac_native:
+            raise RuntimeError('Bundled AppKit floating-window setup failed')
+        if panel._horn_wav is None:
+            raise RuntimeError('Bundled gear warning WAV missing')
+        logger.info('PASS: bundled native window, AppKit properties, canvas and WAV')
+        (Path(folder)/'smoke-passed').write_text('OK',encoding='utf-8')
+    except Exception:
+        logger.exception('Native smoke check failed')
+        raise
+    finally:
+        if panel is not None: panel.close()
+        server.close()
+
+if __name__=='__main__':
+    if len(sys.argv)==3 and sys.argv[1]=='--native-smoke-test':
+        native_smoke_test(sys.argv[2])
+    else:
+        setup_log()
+        try:
+            Panel().root.mainloop()
+        except Exception:
+            logger.exception('Fatal application startup/runtime error')
+            raise
