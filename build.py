@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "Universal_GA_Autopilot.py"
 SOUND = ROOT / "GA_GearWarning.wav"
 RELEASE = ROOT / "release"
-VERSION = "2.9.1"
+VERSION = "2.9.2"
 STEM = "Universal_GA_Autopilot"
 MAC_NAME = "Universal GA Autopilot"
 BUNDLE_ID = "org.universalga.autopilot"
@@ -150,7 +150,19 @@ def main():
 
         if system == "Darwin":
             output = RELEASE / f"{STEM}_v{VERSION}_AppleSilicon.dmg"
-            create_dmg(work / "dist" / (MAC_NAME + ".app"), work, output)
+            app = work / "dist" / (MAC_NAME + ".app")
+            check_app(app)
+            smoke = work / "native-smoke"
+            smoke.mkdir()
+            try:
+                subprocess.run([str(app / "Contents" / "MacOS" / MAC_NAME),
+                                "--native-smoke-test", str(smoke)], check=True, timeout=40)
+                require((smoke / "smoke-passed").is_file(), "Native GUI smoke check did not complete")
+            finally:
+                log = smoke / "smoke.log"
+                if log.is_file():
+                    print(log.read_text(encoding="utf-8"), flush=True)
+            create_dmg(app, work, output)
         elif system == "Windows":
             exe = work / "dist" / (STEM + ".exe")
             verify_windows(exe)
