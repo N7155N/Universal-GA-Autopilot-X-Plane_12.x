@@ -1,28 +1,35 @@
-# Universal GA Autopilot v2.9.1 — private release project
+# Universal GA Autopilot v2.9.2 — private release project
 
 A standalone desktop autopilot panel for X-Plane 12, using the native localhost UDP interface on port 49000. No FlyWithLua or telemetry bridge is required.
 
-## V2.9.1 — navigation and local weather readouts
+## V2.9.2 — navigation and local weather readouts
 Adds separate NAV1 and NAV2 DME distances and the active pilot-side GPS waypoint/direct-to distance in nautical miles. The GPS field is not distance to the final waypoint of a multi-leg flight plan. A confirmed absent signal/target reads 0.0 in grey; unknown or stale data reads ---.
 The cyan AREA QNH indicates X-Plane's local weather QNH in hPa, not the orange pilot-selected altimeter setting. It is read-only and does not automatically adjust the aircraft. All four additions use optional native UDP datarefs and cannot block the existing autopilot connection when unsupported. No Lua or other plugin is required. The compact layout's dimensions and existing controls are unchanged.
 
 ## V2.9.0 — scalable instrument face
 Dark metal bezel, raised 3D keys, recessed readouts, colour-coded active/armed modes and five rotary-style controls. The title-bar-free window starts as a compact horizontal strip and automatically changes to a taller layout when resized. Drag a blank part of the bezel (for example, beside the connection status) to move the window. Drag any edge or corner to resize. Click the small **X** in the top-right corner to close; reopen by launching the app again. Window size and position are saved on close. The first launch of this design uses the new compact default instead of the old title-bar geometry.
 
-Use the wheel over a dial to change it, Shift+wheel for coarse adjustment, left-click the dial knob to increase and right-click to decrease. BARO uses either mouse button across its card; middle-click for standard pressure (Mac: Shift+right-click). Click the GEAR WARNING label for the existing horn test. The autopilot is still standalone, using the native UDP interface. Its controls, gear alert, audio and aircraft profiles are retained. Use windowed or borderless-windowed simulator mode if exclusive fullscreen hides the desktop panel.
+Use the wheel over a dial to change it, Shift+wheel for coarse adjustment, left-click the dial knob to increase and right-click to decrease. BARO uses either mouse button across its card; middle-click for standard pressure (Mac: Shift+right-click). Click the GEAR WARNING label for the existing horn test. The autopilot is still standalone, using the native UDP interface. Its controls, gear alert, audio and aircraft profiles are retained. On macOS the app now configures a native floating window across Spaces and full-screen workspaces without stealing focus. If native setup is unavailable it falls back to a normal floating window. Exclusive full-screen capture may still require windowed/borderless-windowed simulator mode.
 
 ## Build
 Go to **Actions → Build Universal GA Autopilot → Run workflow**. Select all or just one platform. Three native jobs build independently; downloading an artifact yields only the release file inside GitHub's ZIP. Builds also run when a version tag starting with `v` is pushed or a commit on main explicitly includes `[build release]`. Ordinary commits skip all build jobs and consume no build-runner minutes. Artifacts expire after 14 days; download promptly.
 
 | Platform | Release file |
 |---|---|
-| Windows x64 | `Universal_GA_Autopilot_v2.9.1_Windows_x64.exe` |
-| Apple Silicon Mac | `Universal_GA_Autopilot_v2.9.1_AppleSilicon.dmg` |
-| Linux x64 | `Universal_GA_Autopilot_v2.9.1_Linux_x64.tar.gz` |
+| Windows x64 | `Universal_GA_Autopilot_v2.9.2_Windows_x64.exe` |
+| Apple Silicon Mac | `Universal_GA_Autopilot_v2.9.2_AppleSilicon.dmg` |
+| Linux x64 | `Universal_GA_Autopilot_v2.9.2_Linux_x64.tar.gz` |
 
 Users need only the corresponding native download. On macOS, open the DMG and drag the app to Applications. On Linux, extract the tar.gz and run the native executable; a graphical desktop and a compatible glibc-based system (Ubuntu 22.04 or newer baseline) are required. No Python installation or X-Plane file modifications are necessary. For affected users, remove only the old TelemetryBridge_AutoGate_v05.lua from FlyWithLua's active Scripts directory before restarting X-Plane.
 
 ## Release checks
+## Stability update v2.9.2
+
+- All platforms: retry failed telemetry and rendering callbacks, disable controls on stale data even if the display stops updating, and recover saved off-screen positions.
+- Mac only: native floating window properties, no hide-on-deactivation and full-screen workspace support. If necessary, the app automatically falls back to a normal window.
+- Internal error log: `~/Library/Logs/Universal_GA_Autopilot.log` on macOS; `~/.universal_ga_autopilot.log` on Windows/Linux. It rotates at 128 KB. No additional user installation.
+- Existing 3D appearance, QNH, DME/GPS distances, UDP controls and gear-warning WAV retained.
+
 Native executable architecture and packaging are checked during the build. The Mac app is ad-hoc signed, not Apple-notarised; Windows is unsigned. Confirm real X-Plane operation before public distribution. Audiovisual gear warning remains supported on Windows and macOS as previously implemented; Linux retains visual indication only. All source remains private; no third-party redistribution or licence is implied.
 
 Settings and optional aircraft profiles are read defensively; malformed or missing JSON falls back to defaults. The original PCM gear-warning WAV is embedded in each native build.
