@@ -1,8 +1,17 @@
-# Universal GA Autopilot v2.9.2 — private release project
+# Universal GA Autopilot v2.9.3 — private release project
 
 A standalone desktop autopilot panel for X-Plane 12, using the native localhost UDP interface on port 49000. No FlyWithLua or telemetry bridge is required.
 
-## V2.9.2 — navigation and local weather readouts
+## V2.9.3 — course and CDI control
+
+- CRS between HDG and ALT: displays the confirmed selected NAV1/NAV2 OBS radial, or the GPS course (DTK/OBS).
+- Wheel or left/right click adjusts the selected OBS 1°; Shift increases the step to 10°. GPS is adjustable only in native OBS mode; in normal GPS navigation DTK is read-only. No flight-plan or GPS override is used.
+- Middle-click CRS, or left-click the dedicated bottom-left CDI button, cycles NAV1 → NAV2 → GPS → NAV1. Source indication changes only on simulator acknowledgement; controls wait for the pending change. A Mac trackpad may use Shift+right-click on CRS or the CDI button.
+- CLIMB and DSC request X-Plane's native climb/descent modes; aircraft-specific mode support varies.
+- Mac: correctly map physical middle/right clicks, use a menu-bar-free accessory application in floating mode to mitigate unexpected application menu activation (no Dock icon in accessory mode; reopen via Applications). The v2.9.2 native floating-window fallback remains. Real X-Plane menu behavior still needs live confirmation.
+- All platforms: mouse wheel handled on the instrument canvas only, no global mouse-wheel binding. New navigation datarefs are optional, with stale-data guards.
+
+## V2.9.1 — navigation and local weather readouts
 Adds separate NAV1 and NAV2 DME distances and the active pilot-side GPS waypoint/direct-to distance in nautical miles. The GPS field is not distance to the final waypoint of a multi-leg flight plan. A confirmed absent signal/target reads 0.0 in grey; unknown or stale data reads ---.
 The cyan AREA QNH indicates X-Plane's local weather QNH in hPa, not the orange pilot-selected altimeter setting. It is read-only and does not automatically adjust the aircraft. All four additions use optional native UDP datarefs and cannot block the existing autopilot connection when unsupported. No Lua or other plugin is required. The compact layout's dimensions and existing controls are unchanged.
 
@@ -16,9 +25,9 @@ Go to **Actions → Build Universal GA Autopilot → Run workflow**. Select all 
 
 | Platform | Release file |
 |---|---|
-| Windows x64 | `Universal_GA_Autopilot_v2.9.2_Windows_x64.exe` |
-| Apple Silicon Mac | `Universal_GA_Autopilot_v2.9.2_AppleSilicon.dmg` |
-| Linux x64 | `Universal_GA_Autopilot_v2.9.2_Linux_x64.tar.gz` |
+| Windows x64 | `Universal_GA_Autopilot_v2.9.3_Windows_x64.exe` |
+| Apple Silicon Mac | `Universal_GA_Autopilot_v2.9.3_AppleSilicon.dmg` |
+| Linux x64 | `Universal_GA_Autopilot_v2.9.3_Linux_x64.tar.gz` |
 
 Users need only the corresponding native download. On macOS, open the DMG and drag the app to Applications. On Linux, extract the tar.gz and run the native executable; a graphical desktop and a compatible glibc-based system (Ubuntu 22.04 or newer baseline) are required. No Python installation or X-Plane file modifications are necessary. For affected users, remove only the old TelemetryBridge_AutoGate_v05.lua from FlyWithLua's active Scripts directory before restarting X-Plane.
 
