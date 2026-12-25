@@ -1159,12 +1159,20 @@ def native_smoke_test(folder):
         values.update(source=0,nav1_obs=359,nav2_obs=123,gps_course=220,
                       gps_sequencing=0,gps_wpt_valid=1,qnh=29.92)
         def feed():
+            previous=panel.received.get('source',float('-inf'))
             server.sendto(b'RREF\0'+b''.join(struct.pack('<if',i,float(values[k])) for i,k in IDS.items()),
                           panel.sock.getsockname())
-            if panel.poll_job is not None: panel.root.after_cancel(panel.poll_job)
             panel.last_render=0.
-            panel.poll()
-            panel.root.update()
+            # Local UDP delivery is asynchronous on Darwin as well as other OSs.
+            # Let the real scheduled polling callback run, not a one-shot recv.
+            deadline=time.monotonic()+1.
+            while time.monotonic()<deadline:
+                panel.root.update()
+                if (panel.ready and panel.received.get('source',float('-inf'))>previous
+                    and panel.values.get('source')==values['source']):
+                    return
+                time.sleep(.01)
+            raise RuntimeError('Native UDP mock did not receive expected source telemetry')
         def center(action):
             bounds=next(bounds for candidate,bounds in panel.face.hits if candidate==action)
             return int((bounds[0]+bounds[2])/2),int((bounds[1]+bounds[3])/2)
