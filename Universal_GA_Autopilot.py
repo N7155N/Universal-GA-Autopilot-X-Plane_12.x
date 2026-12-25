@@ -1,4 +1,4 @@
-"""Universal GA autopilot panel V2.9.3 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
+"""Universal GA autopilot panel V2.9.4 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
 import tkinter as tk
 from tkinter import font as tkfont
 import math
@@ -165,14 +165,14 @@ def load_profiles(path):
         profiles[aircraft] = clean
     return profiles
 
-def save_geometry(path, geometry):
+def save_geometry(path, geometry, night_mode=False):
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8',
                                         dir=path.parent, prefix=path.name+'.',
                                         delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump({'geometry':geometry, 'face_version':1}, stream)
+            json.dump({'geometry':geometry, 'face_version':1, 'night_mode':bool(night_mode)}, stream)
         os.replace(temporary, path)
     except OSError:
         if temporary:
@@ -240,6 +240,33 @@ def command_packet(command):
 # buttons, so its raised keys, readouts and layout stay consistent on Aqua,
 # Windows and Linux. No extra textures, fonts or dependencies are needed.
 FACE_BG = '#323334'
+# Northern Lights: a low-luminance green/teal tint for neutral materials and
+# instrument illumination. Alert red/green, armed amber, AP state and GPS
+# magenta remain semantically unchanged; this is appearance only.
+NORTHERN_LIGHTS = {
+    '#141516':'#0d1714', '#666869':'#456358', '#777979':'#55796a',
+    '#323334':'#1a2a25', '#161718':'#101c18', '#353637':'#1e3029',
+    '#303132':'#192923', '#818284':'#597c6a', '#202122':'#12221b',
+    '#717374':'#577767', '#171819':'#111e19', '#111212':'#091611',
+    '#080d10':'#071510', '#555758':'#355548', '#68696a':'#426955',
+    '#252728':'#23372d', '#101112':'#0c1712', '#c8cbcb':'#9dbfa9',
+    '#858786':'#688a78', '#313333':'#24392e', '#1b1c1c':'#122019',
+    '#505252':'#3e594a', '#646665':'#557464', '#444646':'#304b3d',
+    '#484a4a':'#365445', '#0d0e0f':'#0a1610', '#0a0b0c':'#08130f',
+    '#747676':'#4c6d5d', '#151617':'#0f1a15', '#494b4c':'#30493d',
+    '#7b7e7e':'#577b68', '#242626':'#13251a', '#292b2c':'#1b3125',
+    '#434647':'#30483b', '#656768':'#456756', '#232526':'#172b20',
+    '#777a7b':'#50745e', '#454849':'#335141', '#757777':'#587763',
+    '#bbc0bf':'#a3c7b1', '#aab0ae':'#86ab96', '#a1a8a7':'#82a891',
+    '#e2e6e3':'#c0e6cc', '#e0e7e8':'#b8e8ca', '#dfe1e0':'#b2cfbc',
+    '#a9b1b0':'#8fae9c', '#a8d6df':'#a1ccbc', '#a9afad':'#91a69b',
+    '#dadbd8':'#b4cebd', '#bfc2be':'#95b3a0', '#a8adae':'#90af9d',
+    '#a7adad':'#92b19e', '#929d9d':'#839b90', '#858c8d':'#7c9689',
+    '#55d8ff':'#78cdd7', '#83d6e7':'#83cdbd', '#ffd166':'#e5c07b',
+    '#7ce8b1':'#7bdaa9', '#ffb987':'#dfb48b',
+}
+TRIBUTE='NORTHERNLITES — TEST PILOT APPROVED'
+TRIBUTE_SECONDS=3.5
 FACE_MIN_W, FACE_MIN_H = 720, 180
 KEY_COLORS = {
     0: ('#4b4d4e', '#e6e8e8', '#292b2c'),
@@ -407,29 +434,36 @@ class InstrumentFace:
         if self.redraw_job is None:
             self.redraw_job = self.root.after_idle(self.draw)
 
+    def colour(self, value):
+        return NORTHERN_LIGHTS.get(value,value) if self.panel.night_mode else value
+
+    def colours(self, options):
+        return {key:self.colour(value) if key in ('fill','outline') else value
+                for key,value in options.items()}
+
     def coords(self, x, y, w=0, h=0):
         return (x*self.sx, y*self.sy, (x+w)*self.sx, (y+h)*self.sy)
 
     def rect(self, x, y, w, h, **kw):
-        return self.canvas.create_rectangle(*self.coords(x,y,w,h), **kw)
+        return self.canvas.create_rectangle(*self.coords(x,y,w,h), **self.colours(kw))
 
     def line(self, points, **kw):
-        return self.canvas.create_line(*[value*([self.sx,self.sy][i%2]) for i,value in enumerate(points)], **kw)
+        return self.canvas.create_line(*[value*([self.sx,self.sy][i%2]) for i,value in enumerate(points)], **self.colours(kw))
 
     def oval(self,x,y,w,h,**kw):
-        return self.canvas.create_oval(*self.coords(x,y,w,h), **kw)
+        return self.canvas.create_oval(*self.coords(x,y,w,h), **self.colours(kw))
 
     def circle(self,cx,cy,r,**kw):
         cx,cy=cx*self.sx,cy*self.sy
         r*=min(self.sx,self.sy)
-        return self.canvas.create_oval(cx-r,cy-r,cx+r,cy+r,**kw)
+        return self.canvas.create_oval(cx-r,cy-r,cx+r,cy+r,**self.colours(kw))
 
     def rounded(self,x,y,w,h,r,**kw):
         r=min(r,w/2,h/2)
         pts=(x+r,y,x+w-r,y,x+w,y,x+w,y+r,x+w,y+h-r,x+w,y+h,
              x+w-r,y+h,x+r,y+h,x,y+h,x,y+h-r,x,y+r,x,y)
         return self.canvas.create_polygon(*[v*([self.sx,self.sy][i%2]) for i,v in enumerate(pts)],
-                                          smooth=True,splinesteps=12,**kw)
+                                          smooth=True,splinesteps=12,**self.colours(kw))
 
     def font(self, size, bold=False, mono=False):
         px=max(8,round(size*min(self.sx,self.sy)))
@@ -445,7 +479,7 @@ class InstrumentFace:
         if maxwidth is not None and not key:
             while f.measure(value)>maxwidth*self.sx and size>8:
                 size-=1; f=self.font(size,bold,mono)
-        item=self.canvas.create_text(x*self.sx,y*self.sy,text=value,fill=fg,font=f,anchor=anchor)
+        item=self.canvas.create_text(x*self.sx,y*self.sy,text=value,fill=self.colour(fg),font=f,anchor=anchor)
         if key:
             self.texts[key]=(item,f,None if maxwidth is None else maxwidth*self.sx)
         return item
@@ -461,7 +495,7 @@ class InstrumentFace:
             value+='…'
         options={}
         if self.canvas.itemcget(item,'text')!=value: options['text']=value
-        if fg and self.canvas.itemcget(item,'fill')!=fg: options['fill']=fg
+        if fg and self.canvas.itemcget(item,'fill')!=self.colour(fg): options['fill']=self.colour(fg)
         if options: self.canvas.itemconfigure(item,**options)
 
     def hit(self,action,x,y,w,h):
@@ -496,11 +530,16 @@ class InstrumentFace:
         self.label('status',15,18,self.status,12,'#e2b65e',True,anchor='w',maxwidth=170 if self.compact else 140)
         # Annunciators share a recessed black strip.
         x=190 if self.compact else 160
-        lamp_w=(w-x-40)/len(LAMPS)
-        self.screen(x,7,w-x-40,24)
+        lamp_w=(w-x-66)/len(LAMPS)
+        self.screen(x,7,w-x-66,24)
         for i,name in enumerate(LAMPS):
             self.label('lamp:'+name,x+(i+.5)*lamp_w,19,name,12 if self.compact else 10,
                        '#a8adae',True,maxwidth=lamp_w-3)
+        # Tiny recessed NL engraving. Click to toggle the optional illumination.
+        # It is neither an operational annunciator nor a simulator command.
+        self.label(None,w-50,19.5,'NL',11,'#101112',True)
+        self.label(None,w-50,18,'NL',11,'#8fbca3' if self.panel.night_mode else '#858786',True)
+        self.hit(('night',None),w-65,7,30,23)
         # Close is intentionally small, inside the bezel, not a title bar.
         self.rounded(w-32,8,22,21,4,fill='#252728',outline='#101112')
         self.line((w-26,13,w-16,23),fill='#c8cbcb',width=max(1,round(min(self.sx,self.sy)*1.6)))
@@ -605,6 +644,7 @@ class InstrumentFace:
         self.compact=w/h>=2.65
         self.base_w,self.base_h=(COMPACT_W,COMPACT_H) if self.compact else (720,478)
         self.sx,self.sy=w/self.base_w,h/self.base_h
+        self.canvas.configure(bg=self.colour('#141516'))
         self.canvas.delete('all')
         self.hits.clear(); self.texts.clear(); self.key_parts.clear(); self.key_cache.clear()
         self.knob_parts.clear(); self.gear_parts.clear(); self.fonts.clear()
@@ -632,7 +672,11 @@ class InstrumentFace:
     def update_face(self):
         self.set_text('status',self.status,'#95e4ad' if self.ready else '#e5bf77')
         self.set_text('nav0',self.nav[0])
-        self.set_text('nav1',self.nav[1])
+        # Brief decorative credit only in the secondary navigation text row.
+        # Connection, GS/GP, AP modes, source, course and all warnings stay visible.
+        tribute=time.monotonic()<self.panel.tribute_until
+        self.set_text('nav1',TRIBUTE if tribute else self.nav[1],
+                      '#a4d8bc' if tribute else '#a9afad')
         v=self.values
         source,course,course_label,course_writable=course_state(v if self.ready else {})
         switching=self.panel.source_pending is not None
@@ -677,6 +721,9 @@ class InstrumentFace:
         if label not in self.key_parts: return
         mode=self.modes.get(label,0) if self.ready else -1
         face_color,fg,light=KEY_COLORS.get(mode,KEY_COLORS[0])
+        if self.panel.night_mode and mode in (0,-1):
+            # Only inactive/disabled keys are tinted; armed/active modes unchanged.
+            face_color,fg,light=('#30483b','#b5d6c1','#1b3125') if mode==0 else ('#24382e','#849e8e','#14271d')
         pressed=self.press==('key',label) and self.ready
         if self.key_cache.get(label)==(mode,pressed): return
         self.key_cache[label]=(mode,pressed)
@@ -748,6 +795,7 @@ class InstrumentFace:
         if kind=='close': self.panel.close()
         elif kind=='horn': self.panel.test_horn()
         elif kind=='cdi': self.panel.cycle_source()
+        elif kind=='night': self.panel.toggle_night()
         elif kind=='key':
             command=next(c for label,c,_ in BUTTONS if label==k)
             self.panel.enqueue(('cmd',command))
@@ -794,7 +842,7 @@ class Panel:
     def __init__(self):
         self.root=tk.Tk()
         self.root.withdraw()
-        self.root.title('Universal GA Autopilot • V2.9.3 UDP')
+        self.root.title('Universal GA Autopilot • V2.9.4 UDP')
         self.root.configure(bg='#141516')
         self.closing=False
         self.last_error_log=-10.
@@ -809,6 +857,8 @@ class Panel:
         self.numeric_family='Consolas' if sys.platform.startswith('win') else tkfont.nametofont('TkFixedFont',root=self.root).actual('family')
         self.screens=screen_rectangles(self.root)
         settings=read_json_object(CONFIG)
+        self.night_mode=settings.get('night_mode') is True
+        self.tribute_until=time.monotonic()+TRIBUTE_SECONDS
         geometry=parse_geometry(settings.get('geometry')) if settings.get('face_version')==1 else None
         if not visible_geometry(geometry,self.screens):
             if geometry is not None: logger.info('Recovering off-screen window')
@@ -835,9 +885,19 @@ class Panel:
             self.apply_mac_window()
             # Reapply when Aqua remaps the window, without grabbing focus.
             self.root.bind('<Map>',self.mac_mapped,add='+')
-        logger.info('v2.9.3 started: platform=%s, Tk=%s, native_mac=%s',
+        logger.info('v2.9.4 started: platform=%s, Tk=%s, native_mac=%s',
                     sys.platform,self.root.tk.call('info','patchlevel'),self.mac_native)
         self.poll()
+    def toggle_night(self):
+        # UI only. No UDP commands, subscription changes, or AP state changes.
+        self.night_mode=not self.night_mode
+        if self.night_mode:
+            self.tribute_until=time.monotonic()+TRIBUTE_SECONDS
+        else:
+            self.tribute_until=0.
+        self.face.size=None
+        if self.face.redraw_job is None:
+            self.face.redraw_job=self.root.after_idle(self.face.draw)
     def apply_mac_window(self):
         try:
             configure_mac_window(self.root)
@@ -1120,7 +1180,7 @@ class Panel:
             try: self.sock.sendto(subscription(idx,0),TARGET)
             except OSError: pass
         self.sock.close()
-        save_geometry(CONFIG,geometry_string((self.root.winfo_width(),self.root.winfo_height(),self.root.winfo_x(),self.root.winfo_y())))
+        save_geometry(CONFIG,geometry_string((self.root.winfo_width(),self.root.winfo_height(),self.root.winfo_x(),self.root.winfo_y())),self.night_mode)
         self.root.destroy()
 
 def native_smoke_test(folder):
@@ -1194,7 +1254,15 @@ def native_smoke_test(folder):
         panel.root.update()
         if command_packet(CDI_COMMANDS[2]) not in drain():
             raise RuntimeError('Native CDI button command failed')
-        logger.info('PASS: bundled native window, AppKit properties, CRS/CDI canvas, native CDI mouse/UDP and WAV; accessory=%s',panel.mac_accessory)
+        drain()
+        x,y=center(('night',None))
+        initial=panel.night_mode
+        panel.face.canvas.event_generate('<Button-1>',x=x,y=y)
+        panel.face.canvas.event_generate('<ButtonRelease-1>',x=x,y=y)
+        panel.root.update()
+        if panel.night_mode==initial or any(packet.startswith((b'CMND',b'DREF')) for packet in drain()):
+            raise RuntimeError('NL lighting toggle failed or sent simulator command')
+        logger.info('PASS: bundled native window, AppKit properties, CRS/CDI canvas, native CDI mouse/UDP, NL lighting toggle and WAV; accessory=%s',panel.mac_accessory)
         (Path(folder)/'smoke-passed').write_text('OK',encoding='utf-8')
     except Exception:
         logger.exception('Native smoke check failed')
