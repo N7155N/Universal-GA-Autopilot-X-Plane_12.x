@@ -1,4 +1,4 @@
-"""Universal GA autopilot panel V2.9.2 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
+"""Universal GA autopilot panel V2.9.3 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
 import tkinter as tk
 from tkinter import font as tkfont
 import math
@@ -31,8 +31,32 @@ BUTTONS = [('FD','fdir_command_bars_toggle','fd'),('AP ENG','servos_toggle','ap'
  ('HDG','heading','heading'),('NAV','NAV','nav'),('APPR','approach','approach'),('B/C','back_course','bc'),('CLIMB','climb',None),
  ('ALT','altitude_hold','alt'),('ALT SEL','altitude_arm','alt_arm'),('VS','vertical_speed_pre_sel','vs'),('IAS','level_change','ias'),('DSC','descend',None),
  ('½ BANK','bank_limit_toggle','half'),('▲ UP','nose_up',None),('▼ DN','nose_down',None)]
-STEPS={'IAS':(1,10,0,350),'HDG':(1,10,0,359),'ALT':(100,1000,-1000,40000),'VS':(100,500,-6000,6000)}
+STEPS={'IAS':(1,10,0,350),'HDG':(1,10,0,359),'CRS':(1,10,0,359),'ALT':(100,1000,-1000,40000),'VS':(100,500,-6000,6000)}
 DIAL_COMMANDS={'IAS':'airspeed','HDG':'heading','ALT':'altitude','VS':'vertical_speed'}
+# Native pilot HSI source commands. Display only confirmed simulator state.
+SOURCE_NAMES={0:'NAV1',1:'NAV2',2:'GPS'}
+CDI_COMMANDS={0:'sim/autopilot/hsi_select_nav_1',1:'sim/autopilot/hsi_select_nav_2',2:'sim/autopilot/hsi_select_gps'}
+COURSE_COMMANDS={0:'sim/radios/obs1',1:'sim/radios/obs2',2:'sim/radios/obs_HSI'}
+COURSE_REFS={0:'nav1_obs',1:'nav2_obs',2:'gps_course'}
+NAV_COMMANDS=set(CDI_COMMANDS.values()) | {c+suffix for c in COURSE_COMMANDS.values() for suffix in ('_up','_down')}
+ALLOWED_COMMANDS={c for _,c,_ in BUTTONS} | {c+suffix for c in DIAL_COMMANDS.values() for suffix in ('_up','_down')} | NAV_COMMANDS
+COMPACT_W=1217
+COMPACT_H=232
+def course_state(values):
+    # NAV OBS is the selected radial, even where the ILS course is fixed.
+    # GPS's reported course is read-only when following a flight-plan leg.
+    source=values.get('source')
+    if source not in SOURCE_NAMES:
+        return None,None,'NO SOURCE',False
+    src=int(source)
+    value=values.get(COURSE_REFS[src])
+    valid=value is not None and math.isfinite(value) and 0<=value<=360
+    if src==2:
+        obs=values.get('gps_sequencing')==1
+        if values.get('gps_wpt_valid')==0 and not obs: valid=False
+        return src,value if valid else None,'GPS OBS' if obs else 'GPS DTK',valid and obs
+    return src,value if valid else None,SOURCE_NAMES[src]+' OBS',valid
+
 CONFIG=Path.home()/'.c90_autopilot.json'
 PROFILE=Path.home()/'.universal_ga_profiles.json'
 LOG=Path.home()/('Library/Logs/Universal_GA_Autopilot.log' if IS_MAC else '.universal_ga_autopilot.log')
@@ -49,7 +73,7 @@ def setup_log():
     except OSError:
         pass
 
-COLORS={'IAS':'#55d8ff','HDG':'#e0e7e8','ALT':'#ffd166','VS':'#7ce8b1','qnh':'#ffb987','actual_ias':'#55d8ff','actual_hdg':'#e0e7e8','actual_alt':'#ffd166'}
+COLORS={'IAS':'#55d8ff','HDG':'#e0e7e8','CRS':'#83d6e7','ALT':'#ffd166','VS':'#7ce8b1','qnh':'#ffb987','actual_ias':'#55d8ff','actual_hdg':'#e0e7e8','actual_alt':'#ffd166'}
 
 # Native UDP packet formats validated in C90_UDP_Heading_Test.py.
 REFS.pop('aircraft'); REFS.pop('bank_values')
@@ -63,7 +87,11 @@ OPTIONAL = {'gs':AP+'glideslope_status', 'servos':AP+'servos_on',
  'source':'sim/cockpit2/radios/actuators/HSI_source_select_pilot',
  'gs1_flag':'sim/cockpit2/radios/indicators/nav1_flag_glideslope_mech',
  'gs2_flag':'sim/cockpit2/radios/indicators/nav2_flag_glideslope_mech',
- 'gps_vertical':'sim/cockpit/radios/gps_has_glideslope'}
+ 'gps_vertical':'sim/cockpit/radios/gps_has_glideslope',
+ 'nav1_obs':'sim/cockpit2/radios/actuators/nav1_obs_deg_mag_pilot',
+ 'nav2_obs':'sim/cockpit2/radios/actuators/nav2_obs_deg_mag_pilot',
+ 'gps_course':'sim/cockpit/radios/gps_course_degtm',
+ 'gps_sequencing':'sim/cockpit/radios/gps_sequencing'}
 OPTIONAL.update({
  'mp_left':'sim/cockpit2/engine/indicators/MPR_in_hg[0]',
  'mp_right':'sim/cockpit2/engine/indicators/MPR_in_hg[1]',
@@ -251,6 +279,15 @@ def configure_mac_window(root):
         raise RuntimeError('macOS floating-window properties were not applied')
     return window
 
+def configure_mac_accessory():
+    # An accessory application has no separate application menu bar.
+    # Do not activate the app or switch the active Spaces programmatically.
+    import AppKit
+    app=AppKit.NSApplication.sharedApplication()
+    if app.activationPolicy()==AppKit.NSApplicationActivationPolicyAccessory:
+        return True
+    return bool(app.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory))
+
 def screen_rectangles(root):
     # Rectangles use Tk's top-left coordinate system, including negative
     # positions on secondary monitors. If unavailable, use the Tk virtual root.
@@ -301,8 +338,8 @@ def visible_geometry(geometry, screens):
         return False
     # Ensure the top-right close button is reachable and a usable section
     # of the instrument is visible; deliberately allow partial overlap.
-    close_x=x+w-round(w*21/(1100 if w/h>=2.65 else 720))
-    close_y=y+round(h*18/(232 if w/h>=2.65 else 478))
+    close_x=x+w-round(w*21/(COMPACT_W if w/h>=2.65 else 720))
+    close_y=y+round(h*18/(COMPACT_H if w/h>=2.65 else 478))
     return any(l+5<=close_x<r-5 and t+5<=close_y<b-5
                and min(x+w,r)-max(x,l)>=min(w,300)
                and min(y+h,b)-max(y,t)>=min(h,100)
@@ -312,7 +349,7 @@ def default_geometry(root,screens):
     sw,sh=root.winfo_screenwidth(),root.winfo_screenheight()
     # Primary display in Tk coordinates; macOS uses the usable screen frame.
     l,t,r,b=(screens[0] if IS_MAC and screens else next((rect for rect in screens if rect[0]<=0<rect[2] and rect[1]<=0<rect[3]),(0,0,sw,sh)))
-    width=max(FACE_MIN_W,min(1140,r-l-30))
+    width=max(FACE_MIN_W,min(1250,r-l-30))
     height=220
     return width,height,l+max(0,(r-l-width)//2),t+max(0,b-t-height-65)
 
@@ -354,15 +391,17 @@ class InstrumentFace:
         self.canvas.bind('<ButtonRelease-1>', self.left_up)
         self.canvas.bind('<Motion>', self.motion)
         self.canvas.bind('<Leave>', lambda e:self.canvas.configure(cursor=''))
-        self.canvas.bind('<Button-3>', self.secondary)
-        self.canvas.bind('<Button-2>', self.middle)
-        if IS_MAC:
+        # Tk Aqua numbers the physical right and middle buttons differently.
+        aqua=self.root.tk.call('tk','windowingsystem')=='aqua'
+        self.canvas.bind('<Button-2>' if aqua else '<Button-3>', self.secondary)
+        self.canvas.bind('<Button-3>' if aqua else '<Button-2>', self.middle)
+        if aqua:
             self.canvas.bind('<Control-Button-1>', self.secondary)
-        self.root.bind_all('<MouseWheel>', self.wheel)
-        self.root.bind_all('<Shift-MouseWheel>', self.wheel)
+        self.canvas.bind('<MouseWheel>', self.wheel)
+        self.canvas.bind('<Shift-MouseWheel>', self.wheel)
         if IS_LINUX:
             for event in ('<Button-4>','<Button-5>','<Shift-Button-4>','<Shift-Button-5>'):
-                self.root.bind_all(event, self.linux_wheel)
+                self.canvas.bind(event, self.linux_wheel)
 
     def resized(self, event):
         if self.redraw_job is None:
@@ -472,13 +511,17 @@ class InstrumentFace:
         is_baro=k=='qnh'
         color=COLORS[k]
         self.screen(x,y,w,h)
-        self.label(None,x+w/2,y+10,{'IAS':'IAS · KT','HDG':'HDG · °M','ALT':'ALT · FT','VS':'VS · FPM','qnh':'BARO'}[k],
+        self.label(None,x+w/2,y+10,{'IAS':'IAS · KT','HDG':'HDG · °M','CRS':'CRS · °M','ALT':'ALT · FT','VS':'VS · FPM','qnh':'BARO'}[k],
                    11,'#bbc0bf',True)
         if is_baro:
             self.label('actual:qnh',x+w/2,y+29,'---',20,color,True,True,maxwidth=w-10)
             self.label('baro_inches',x+w/2,y+47,'---',11,color,True,True,maxwidth=w-10)
             self.label('area_qnh',x+w/2,y+66,'AREA --- hPa',11,'#83d6e7',True,True,maxwidth=w-10)
-            self.label(None,x+w/2,y+h-10,'STD: middle click' if not IS_MAC else 'STD: Shift+right',9,'#aab0ae',maxwidth=w-10)
+            self.label(None,x+w/2,y+h-10,'STD: middle click',9,'#aab0ae',maxwidth=w-10)
+        elif k=='CRS':
+            self.label('course_source',x+w/2,y+29,'NO SOURCE',12,'#83d6e7',True,maxwidth=w-10)
+            self.label('sel:CRS',x+w/2,y+51,'---',23,color,True,True,maxwidth=w-10)
+            self.label(None,x+w/2,y+h-10,'PUSH: CDI',9,'#aab0ae',maxwidth=w-10)
         else:
             if k!='VS':
                 self.label(None,x+10,y+29,'ACT',9,'#a1a8a7',True,anchor='w')
@@ -531,11 +574,20 @@ class InstrumentFace:
     def footer(self,y):
         w=self.base_w
         gear_width=190
-        nav_width=410 if self.compact else w-gear_width-22
-        self.label('nav0',15,y,self.nav[0],11,'#a8d6df',anchor='w',maxwidth=nav_width)
-        self.label('nav1',15,y+15,self.nav[1],10,'#a9afad',anchor='w',maxwidth=nav_width)
+        # CDI is a distinct physical-style button; source is shown on its face.
+        self.rounded(13,y-9,91,31,5,fill='#141516',outline='#656768')
+        self.rounded(15,y-7,87,27,4,fill='#434647',outline='#232526')
+        self.line((19,y-5,98,y-5),fill='#777a7b')
+        self.line((19,y+18,98,y+18),fill='#101112')
+        self.label(None,58.5,y-1,'CDI',9,'#c7cccd',True)
+        self.label('cdi_source',58.5,y+11,'---',12,'#83d6e7',True,True,maxwidth=81)
+        self.hit(('cdi',None),13,y-9,91,31)
+        nav_x=113
+        nav_width=425 if self.compact else w-gear_width-nav_x-12
+        self.label('nav0',nav_x,y,self.nav[0],11,'#a8d6df',anchor='w',maxwidth=nav_width)
+        self.label('nav1',nav_x,y+15,self.nav[1],10,'#a9afad',anchor='w',maxwidth=nav_width)
         if self.compact:
-            self.distances(438,y-9,w-gear_width-448)
+            self.distances(555,y-9,w-gear_width-565)
         gx=w-gear_width+3
         self.label(None,gx,y,'GEAR WARNING',11,'#dadbd8',True,anchor='w')
         self.hit(('horn',None),gx-3,y-9,111,22)
@@ -551,7 +603,7 @@ class InstrumentFace:
         if w<10 or h<10 or self.size==(w,h): return
         self.size=None
         self.compact=w/h>=2.65
-        self.base_w,self.base_h=(1100,232) if self.compact else (720,478)
+        self.base_w,self.base_h=(COMPACT_W,COMPACT_H) if self.compact else (720,478)
         self.sx,self.sy=w/self.base_w,h/self.base_h
         self.canvas.delete('all')
         self.hits.clear(); self.texts.clear(); self.key_parts.clear(); self.key_cache.clear()
@@ -562,12 +614,12 @@ class InstrumentFace:
             dial_x=13; dial_y=39; dial_w=113; dial_h=148
             for i,k in enumerate(keys): self.dial(k,dial_x+i*117,dial_y,dial_w,dial_h)
             # 4 x 4 mode keys, with adequate pitch for touch/mouse operation.
-            start=606; cell_w=(self.base_w-start-12)/4; cell_h=37
+            start=723; cell_w=(self.base_w-start-12)/4; cell_h=37
             for i,(label,_,_) in enumerate(BUTTONS):
                 self.key(label,start+(i%4)*cell_w,39+(i//4)*cell_h,cell_w-5,cell_h-5)
             self.footer(204)
         else:
-            dial_x=13; dial_y=39; pitch=(self.base_w-26)/5
+            dial_x=13; dial_y=39; pitch=(self.base_w-26)/len(keys)
             for i,k in enumerate(keys): self.dial(k,dial_x+i*pitch,dial_y,pitch-5,159)
             pitch=(self.base_w-26)/4
             for i,(label,_,_) in enumerate(BUTTONS):
@@ -582,7 +634,14 @@ class InstrumentFace:
         self.set_text('nav0',self.nav[0])
         self.set_text('nav1',self.nav[1])
         v=self.values
+        source,course,course_label,course_writable=course_state(v if self.ready else {})
+        switching=self.panel.source_pending is not None
+        self.set_text('course_source',course_label,'#83d6e7' if course is not None else '#858c8d')
+        self.set_text('cdi_source',SOURCE_NAMES.get(source,'---'),'#ffcc78' if switching else '#b693f2' if source==2 else '#83d6e7' if source is not None else '#858c8d')
+        self.set_text('sel:CRS',f'{round(course)%360:03d}' if course is not None else '---',
+                      COLORS['CRS'] if course_writable and not switching else '#a9afad')
         for k in STEPS:
+            if k=='CRS': continue
             if self.ready and k in v:
                 value=f'{round(v[k]):+d}' if k=='VS' else f'{round(v[k])%360:03d}' if k=='HDG' else str(round(v[k]))
             else: value='---'
@@ -601,7 +660,7 @@ class InstrumentFace:
             distance_text,distance_color=format_distance(readouts,key,valid)
             self.set_text('dist:'+key,distance_text,distance_color)
         for k,(pointer,x,y,r) in self.knob_parts.items():
-            angle=math.radians((v.get(k,0)*33.8638866667 if k=='qnh' else v.get(k,0)/STEPS[k][0])*15) if self.ready else 0
+            angle=math.radians(course or 0) if k=='CRS' else math.radians((v.get(k,0)*33.8638866667 if k=='qnh' else v.get(k,0)/STEPS[k][0])*15) if self.ready else 0
             scale=min(self.sx,self.sy)
             cx,cy=x*self.sx,y*self.sy
             self.canvas.coords(pointer,cx+(r-4)*scale*math.sin(angle),cy-(r-4)*scale*math.cos(angle),
@@ -688,10 +747,11 @@ class InstrumentFace:
         kind,k=action
         if kind=='close': self.panel.close()
         elif kind=='horn': self.panel.test_horn()
+        elif kind=='cdi': self.panel.cycle_source()
         elif kind=='key':
             command=next(c for label,c,_ in BUTTONS if label==k)
             self.panel.enqueue(('cmd',command))
-        elif kind=='knob' or (kind=='dial' and k=='qnh'):
+        elif kind=='knob' or (kind=='dial' and k in ('qnh','CRS')):
             self.panel.nudge(k,1,bool(e.state&1))
         return 'break'
 
@@ -701,14 +761,17 @@ class InstrumentFace:
         if action and action[0] in ('dial','knob'):
             k=action[1]
             if IS_MAC and k=='qnh' and e.state&1: self.panel.set_baro(29.92*33.8638866667)
+            elif IS_MAC and k=='CRS' and e.state&1: self.panel.cycle_source()
             else: self.panel.nudge(k,-1,bool(e.state&1))
         return 'break'
 
     def middle(self,e):
-        if IS_MAC: return self.secondary(e)
+        self.press=None
         action=self.at(e.x,e.y)
-        if action and action[0] in ('dial','knob') and action[1]=='qnh':
-            self.panel.set_baro(29.92*33.8638866667)
+        if action and action[0] in ('dial','knob'):
+            if action[1]=='qnh': self.panel.set_baro(29.92*33.8638866667)
+            elif action[1]=='CRS': self.panel.cycle_source()
+        elif action and action[0]=='cdi': self.panel.cycle_source()
         return 'break'
 
     def linux_wheel(self,e):
@@ -716,9 +779,9 @@ class InstrumentFace:
         return self.wheel(e)
 
     def wheel(self,e):
-        if not self.ready: return
+        if not self.ready: return 'break'
         action=self.at(e.x_root-self.canvas.winfo_rootx(),e.y_root-self.canvas.winfo_rooty())
-        if not action or action[0] not in ('dial','knob'): return
+        if not action or action[0] not in ('dial','knob'): return 'break'
         k=action[1]; coarse=bool(e.state&1); key=(k,coarse)
         delta=(120 if e.delta>0 else -120) if IS_MAC and 0<abs(e.delta)<120 else e.delta
         total=self.panel.wheel_remainder.get(key,0)+delta
@@ -731,12 +794,13 @@ class Panel:
     def __init__(self):
         self.root=tk.Tk()
         self.root.withdraw()
-        self.root.title('Universal GA Autopilot • V2.9.2 UDP')
+        self.root.title('Universal GA Autopilot • V2.9.3 UDP')
         self.root.configure(bg='#141516')
         self.closing=False
         self.last_error_log=-10.
         self.last_screen_check=0.
         self.mac_native=False
+        self.mac_accessory=False
         self.safe_window=IS_MAC and '--safe-window' in sys.argv
         self.root.overrideredirect(not self.safe_window)
         try: self.root.attributes('-topmost',True)
@@ -753,6 +817,7 @@ class Panel:
         self.root.minsize(FACE_MIN_W,FACE_MIN_H)
         self.ready=False; self.allowed=False
         self.baro_pending=None
+        self.source_pending=None
         self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
         self.sock.bind(('127.0.0.1',0)); self.sock.setblocking(False)
         self.received={}; self.last_sub=-10.; self.last_render=0.; self.poll_job=None
@@ -770,17 +835,28 @@ class Panel:
             self.apply_mac_window()
             # Reapply when Aqua remaps the window, without grabbing focus.
             self.root.bind('<Map>',self.mac_mapped,add='+')
-        logger.info('v2.9.2 started: platform=%s, Tk=%s, native_mac=%s',
+        logger.info('v2.9.3 started: platform=%s, Tk=%s, native_mac=%s',
                     sys.platform,self.root.tk.call('info','patchlevel'),self.mac_native)
         self.poll()
     def apply_mac_window(self):
         try:
             configure_mac_window(self.root)
             self.mac_native=True
+            try:
+                self.mac_accessory=configure_mac_accessory()
+                logger.info('macOS menu-bar-free accessory mode: %s',self.mac_accessory)
+            except Exception:
+                logger.warning('Could not apply accessory mode; keeping floating window',exc_info=True)
         except Exception:
             logger.exception('Native macOS window setup failed; using managed floating window')
             self.mac_native=False
             self.safe_window=True
+            if self.mac_accessory:
+                try:
+                    import AppKit
+                    AppKit.NSApplication.sharedApplication().setActivationPolicy_(AppKit.NSApplicationActivationPolicyRegular)
+                except Exception: logger.warning('Failed to restore regular application mode',exc_info=True)
+                self.mac_accessory=False
             # A visible normal window is better than an invisible borderless one.
             self.root.withdraw()
             self.root.overrideredirect(False)
@@ -813,6 +889,7 @@ class Panel:
         if not self.telemetry_fresh():
             self.allowed=self.ready=False
             self.baro_pending=None
+            self.source_pending=None
             return False
         return True
     def log_error(self,context,exc_info):
@@ -825,6 +902,7 @@ class Panel:
         self.received.clear()
         self.values.clear()
         self.baro_pending=None
+        self.source_pending=None
         self.last_sub=-10.
         self.last_render=0.
         self.face.ready=False
@@ -893,10 +971,34 @@ class Panel:
             except OSError:
                 pass
     def enqueue(self,item):
-        if item[0] != 'cmd' or item[1] not in {c for _,c,_ in BUTTONS} | {d+suffix for d in DIAL_COMMANDS.values() for suffix in ('_up','_down')}: return
+        if item[0] != 'cmd' or item[1] not in ALLOWED_COMMANDS: return False
         if self.commands_allowed():
-            try: self.sock.sendto(command_packet(item[1]),TARGET)
+            try:
+                self.sock.sendto(command_packet(item[1]),TARGET)
+                return True
             except OSError: self.ready=False
+        return False
+    def fresh_navigation(self,now=None):
+        if now is None: now=time.monotonic()
+        return {k:self.values[k] for k in ('source','nav1_obs','nav2_obs','gps_course','gps_sequencing','gps_wpt_valid')
+                if k in self.values and now-self.received.get(k,float('-inf'))<FRESH_SECONDS}
+    def cycle_source(self):
+        if not self.commands_allowed() or self.source_pending is not None: return
+        source=self.fresh_navigation().get('source')
+        if source not in SOURCE_NAMES: return
+        target=(int(source)+1)%3
+        if self.enqueue(('cmd',CDI_COMMANDS[target])):
+            self.source_pending=(target,time.monotonic())
+            self.face.update_face()
+    def nudge_course(self,steps,coarse):
+        if not self.commands_allowed() or self.source_pending is not None: return
+        source,value,_,writable=course_state(self.fresh_navigation())
+        if not writable: return
+        amount=steps*(10 if coarse else 1)
+        if not amount: return
+        command=COURSE_COMMANDS[source]+('_up' if amount>0 else '_down')
+        for _ in range(min(abs(amount),40)):
+            if not self.enqueue(('cmd',command)): break
     def set_baro(self,hpa):
         if not self.commands_allowed(): return
         hpa=max(800,min(1100,hpa))
@@ -908,6 +1010,9 @@ class Panel:
             self.ready=False; self.baro_pending=None
     def nudge(self,k,steps,coarse):
         if not self.commands_allowed(): return
+        if k=='CRS':
+            self.nudge_course(steps,coarse)
+            return
         if k=='qnh':
             current=self.values[k]*33.8638866667
             if self.baro_pending and time.monotonic()-self.baro_pending[1]<0.5:
@@ -932,6 +1037,9 @@ class Panel:
                     idx,value=struct.unpack_from('<if',data,offset)
                     if idx in IDS and math.isfinite(value):
                         key=IDS[idx]; self.values[key]=value; self.received[key]=now
+                        if key=='source' and self.source_pending and value==self.source_pending[0]:
+                            self.source_pending=None
+                            self.last_render=0.
                         if key=='qnh' and self.baro_pending and abs(value*33.8638866667-self.baro_pending[0])<0.15:
                             self.baro_pending=None
             fresh=self.telemetry_fresh(now)
@@ -942,7 +1050,11 @@ class Panel:
             icao=''.join(chr(int(self.values.get(f'icao{i}',0))) for i in range(4) if 32<=self.values.get(f'icao{i}',0)<127)
             self.allowed=fresh and bool(icao)
             self.ready=self.allowed
-            if not self.ready: self.baro_pending=None
+            if not self.ready:
+                self.baro_pending=None
+                self.source_pending=None
+            elif self.source_pending and (now-self.source_pending[1]>1.25 or 'source' not in self.fresh_navigation(now)):
+                self.source_pending=None
             if now-self.last_render>=.1:
                 v={k:val for k,val in self.values.items() if now-self.received.get(k,float('-inf'))<FRESH_SECONDS}
                 v['bank_values']=[v.get(f'bank{i}',0) for i in range(6)]
@@ -978,7 +1090,7 @@ class Panel:
             signal='VALID' if flag==0 else 'NO SIGNAL' if flag==1 else 'UNKNOWN'
             gs={0:'OFF',1:'ARMED',2:'CAPTURED'}.get(v.get('gs'),'UNKNOWN') if self.ready else 'UNKNOWN'
             gps={0:'NO',1:'YES'}.get(v.get('gps_vertical'),'UNKNOWN') if self.ready else 'UNKNOWN'
-            self.face.nav=(f"{src} | Radio GS: {signal} | GS/GP: {gs}",
+            self.face.nav=(f"Radio GS: {signal} | GS/GP: {gs}",
                            f"GPS vertical: {gps} | GPS mode: {mode} | {'PROFILE' if profile else 'GENERIC'}")
             for label,_,state in BUTTONS:
                 n=v.get(state,0)
@@ -1027,13 +1139,54 @@ def native_smoke_test(folder):
         panel.root.update()
         if not panel.root.winfo_viewable() or not panel.root.overrideredirect():
             raise RuntimeError('Bundled instrument window is not visible/borderless')
-        if len(panel.face.key_parts)!=len(BUTTONS):
+        if len(panel.face.key_parts)!=len(BUTTONS) or 'CRS' not in panel.face.knob_parts:
             raise RuntimeError('Bundled instrument did not draw')
+        if not any(action[0]=='cdi' for action,_ in panel.face.hits):
+            raise RuntimeError('Bundled CDI button is missing')
         if IS_MAC and not panel.mac_native:
             raise RuntimeError('Bundled AppKit floating-window setup failed')
         if panel._horn_wav is None:
             raise RuntimeError('Bundled gear warning WAV missing')
-        logger.info('PASS: bundled native window, AppKit properties, canvas and WAV')
+        # Verify the actual native Tk middle-button mapping and UDP source command.
+        server.setblocking(False)
+        def drain():
+            packets=[]
+            while True:
+                try: packets.append(server.recv(65535))
+                except BlockingIOError: return packets
+        values={k:0 for k in REFS}
+        values.update({f'icao{i}':ord(c) for i,c in enumerate('C172')})
+        values.update(source=0,nav1_obs=359,nav2_obs=123,gps_course=220,
+                      gps_sequencing=0,gps_wpt_valid=1,qnh=29.92)
+        def feed():
+            server.sendto(b'RREF\0'+b''.join(struct.pack('<if',i,float(values[k])) for i,k in IDS.items()),
+                          panel.sock.getsockname())
+            if panel.poll_job is not None: panel.root.after_cancel(panel.poll_job)
+            panel.last_render=0.
+            panel.poll()
+            panel.root.update()
+        def center(action):
+            bounds=next(bounds for candidate,bounds in panel.face.hits if candidate==action)
+            return int((bounds[0]+bounds[2])/2),int((bounds[1]+bounds[3])/2)
+        drain()
+        feed()
+        if not panel.ready: raise RuntimeError('Native UDP mock did not connect')
+        x,y=center(('knob','CRS'))
+        middle='<Button-3>' if panel.root.tk.call('tk','windowingsystem')=='aqua' else '<Button-2>'
+        panel.face.canvas.event_generate(middle,x=x,y=y)
+        panel.root.update()
+        if command_packet(CDI_COMMANDS[1]) not in drain() or panel.source_pending is None:
+            raise RuntimeError('Native middle-click CDI command failed')
+        values['source']=1
+        feed()
+        if panel.source_pending is not None: raise RuntimeError('Native CDI confirmation failed')
+        x,y=center(('cdi',None))
+        panel.face.canvas.event_generate('<Button-1>',x=x,y=y)
+        panel.face.canvas.event_generate('<ButtonRelease-1>',x=x,y=y)
+        panel.root.update()
+        if command_packet(CDI_COMMANDS[2]) not in drain():
+            raise RuntimeError('Native CDI button command failed')
+        logger.info('PASS: bundled native window, AppKit properties, CRS/CDI canvas, native CDI mouse/UDP and WAV; accessory=%s',panel.mac_accessory)
         (Path(folder)/'smoke-passed').write_text('OK',encoding='utf-8')
     except Exception:
         logger.exception('Native smoke check failed')
