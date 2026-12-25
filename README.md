@@ -1,6 +1,10 @@
-# Universal GA Autopilot v2.9.3 — private release project
+# Universal GA Autopilot v2.9.4 — private release project
 
 A standalone desktop autopilot panel for X-Plane 12, using the native localhost UDP interface on port 49000. No FlyWithLua or telemetry bridge is required.
+
+## V2.9.4 — Northern Lights edition
+
+A small tribute to Stan (northernlites), whose feedback helped improve the community instrument. The tiny engraved NL on the bezel toggles subtle aurora-green night illumination. The standard appearance is unchanged apart from the engraving; users may return to it at any time. The selected appearance is remembered in the existing local settings file. A brief decorative startup message reads NORTHERNLITES — TEST PILOT APPROVED, also shown when enabling night mode. This is a playful acknowledgment, not an operational annunciator or certification. No autopilot commands are sent by the theme toggle, and active/armed AP indications and gear warnings retain their original colours.
 
 ## V2.9.3 — course and CDI control
 
@@ -25,9 +29,9 @@ Go to **Actions → Build Universal GA Autopilot → Run workflow**. Select all 
 
 | Platform | Release file |
 |---|---|
-| Windows x64 | `Universal_GA_Autopilot_v2.9.3_Windows_x64.exe` |
-| Apple Silicon Mac | `Universal_GA_Autopilot_v2.9.3_AppleSilicon.dmg` |
-| Linux x64 | `Universal_GA_Autopilot_v2.9.3_Linux_x64.tar.gz` |
+| Windows x64 | `Universal_GA_Autopilot_v2.9.4_Windows_x64.exe` |
+| Apple Silicon Mac | `Universal_GA_Autopilot_v2.9.4_AppleSilicon.dmg` |
+| Linux x64 | `Universal_GA_Autopilot_v2.9.4_Linux_x64.tar.gz` |
 
 Users need only the corresponding native download. On macOS, open the DMG and drag the app to Applications. On Linux, extract the tar.gz and run the native executable; a graphical desktop and a compatible glibc-based system (Ubuntu 22.04 or newer baseline) are required. No Python installation or X-Plane file modifications are necessary. For affected users, remove only the old TelemetryBridge_AutoGate_v05.lua from FlyWithLua's active Scripts directory before restarting X-Plane.
 
