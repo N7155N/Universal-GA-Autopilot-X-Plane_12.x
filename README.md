@@ -1,6 +1,14 @@
-# Universal GA Autopilot v3.1.2 — private release project
+# Universal GA Autopilot v3.1.3 — private release project
 
 A standalone desktop autopilot panel for X-Plane 12, using native UDP (localhost port 49000 by default; configurable for a trusted local network). No FlyWithLua or telemetry bridge is required.
+
+## V3.1.3 — Simplified universal architecture
+
+- One fixed 20-key layout, AUTO plus Classic GA, Modern GA and Airliner profiles, and optional Custom capability selection. Previous aircraft-specific preferences migrate to the corresponding generic profile.
+- Permanent VS, ALT, CAPT ALT, UP/DN, YD, TO/GA, FLC, VNAV, LNAV, B/C, reduced bank and A/T controls. Unsupported controls are dimmed. Separate legacy CLIMB/DSC buttons are replaced by FLC, VS, UP/DN and TO/GA.
+- TO/GA sends only native take_off_go_around; mode and AP/FD results are simulator readback. No synthetic thrust, automatic re-engagement or forced GS capture. Native YD is separately requested; AUTO uses conservative capability hints (not a guarantee of equipment); Custom can request additional verified controls.
+- Middle-click IAS to switch native knots/Mach on identified compatible native TBM or airliner types; selected Mach is shown from native readback, and the speed dial uses native increments. Mac trackpad Shift-right-click also switches. Actual IAS stays in knots.
+- Native GA geometric VNAV and airliner FMS VNAV share one position. A/T and airliner FMS VNAV retain the existing conservative compatible Boeing/Airbus identity, native AP type, fresh readback and override guard. Add-on aircraft can ignore native commands; verify cockpit feedback. No Lua needed.
 
 ## V3.1.2 — Consistent vertical controls
 
@@ -75,9 +83,9 @@ Go to **Actions → Build Universal GA Autopilot → Run workflow**. Select all 
 
 | Platform | Release file |
 |---|---|
-| Windows x64 | `Universal_GA_Autopilot_v3.1.2_Windows_x64.exe` |
-| Apple Silicon Mac | `Universal_GA_Autopilot_v3.1.2_AppleSilicon.dmg` |
-| Linux x64 | `Universal_GA_Autopilot_v3.1.2_Linux_x64.tar.gz` |
+| Windows x64 | `Universal_GA_Autopilot_v3.1.3_Windows_x64.exe` |
+| Apple Silicon Mac | `Universal_GA_Autopilot_v3.1.3_AppleSilicon.dmg` |
+| Linux x64 | `Universal_GA_Autopilot_v3.1.3_Linux_x64.tar.gz` |
 
 Users need only the corresponding native download. On macOS, open the DMG and drag the app to Applications. On Linux, extract the tar.gz and run the native executable; a graphical desktop and a compatible glibc-based system (Ubuntu 22.04 or newer baseline) are required. No Python installation or X-Plane file modifications are necessary. For affected users, remove only the old TelemetryBridge_AutoGate_v05.lua from FlyWithLua's active Scripts directory before restarting X-Plane.
 

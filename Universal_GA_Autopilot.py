@@ -1,4 +1,4 @@
-"""Universal GA autopilot panel V3.1.2 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
+"""Universal GA autopilot panel V3.1.3 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
 import tkinter as tk
 from tkinter import font as tkfont
 import math
@@ -28,8 +28,8 @@ ACTUAL = {'actual_ias': ('ACT IAS · KT', 'sim/cockpit2/gauges/indicators/airspe
           'qnh': ('BARO · hPa', 'sim/cockpit2/gauges/actuators/barometer_setting_in_hg_pilot')}
 REFS.update({k: ref for k, (_, ref) in ACTUAL.items()})
 BUTTONS = [('FD','fdir_command_bars_toggle','fd'),('AP ENG','servos_toggle','ap'),('YAW ENG','sim/systems/yaw_damper_toggle','yaw'),
- ('HDG','heading','heading'),('NAV','NAV','nav'),('APPR','approach','approach'),('B/C','back_course','bc'),('CLIMB','climb',None),
- ('ALT','altitude_hold','alt'),('ALT SEL','altitude_arm','alt_arm'),('VS','vertical_speed_pre_sel','vs'),('IAS','level_change','ias'),('DSC','descend',None),
+ ('HDG','heading','heading'),('NAV','NAV','nav'),('APPR','approach','approach'),('B/C','back_course','bc'),('TO/GA','take_off_go_around','toga'),
+ ('ALT','altitude_hold','alt'),('ALT SEL','altitude_arm','alt_arm'),('VS','vertical_speed_pre_sel','vs'),('IAS','level_change','ias'),
  ('½ BANK','bank_limit_toggle','half'),('▲ UP','nose_up',None),('▼ DN','nose_down',None)]
 BASE_BUTTONS=tuple(BUTTONS)
 BUTTONS += [('VNV','vnav','vnav'),('LNAV','gpss','gpss'),('VNAV','FMS','fms_vnav'),
@@ -44,91 +44,42 @@ COURSE_COMMANDS={0:'sim/radios/obs1',1:'sim/radios/obs2',2:'sim/radios/obs_HSI'}
 COURSE_REFS={0:'nav1_obs',1:'nav2_obs',2:'gps_course'}
 APPROACH_COMMANDS={'NAV','approach','back_course'}
 NAV_COMMANDS=set(CDI_COMMANDS.values()) | {c+suffix for c in COURSE_COMMANDS.values() for suffix in ('_up','_down')}
-ALLOWED_COMMANDS={c for _,c,_ in BUTTONS} | {c+suffix for c in DIAL_COMMANDS.values() for suffix in ('_up','_down')} | NAV_COMMANDS
+ALLOWED_COMMANDS={'knots_mach_toggle'} | {c for _,c,_ in BUTTONS} | {c+suffix for c in DIAL_COMMANDS.values() for suffix in ('_up','_down')} | NAV_COMMANDS
 # Native Plane Maker autopilot types. These are capability templates, not
 # proof that a third-party aircraft accepts every native command.
 AP_MODELS={0:'CUSTOM AP',1:'AIRLINER',2:'GFC 700',3:'S-TEC 55',4:'S-TEC 55 + ALT',
            5:'KAP 140 1 AXIS',6:'KAP 140 2 AXIS',7:'KAP 140 + ALT',
            8:'PIPER AUTOCONTROL',9:'COLLINS FCS-65'}
-PROFILE_NAMES=('AUTO','CLASSIC GA','MODERN GA','TRANSPORT','DIAMOND','SAAB 340','BARON','BOEING','AIRBUS','CUSTOM')
+PROFILE_NAMES=('AUTO','CLASSIC GA','MODERN GA','AIRLINER','CUSTOM')
+LEGACY_PROFILES={'TRANSPORT':'AIRLINER','DIAMOND':'MODERN GA','SAAB 340':'MODERN GA',
+                 'BARON':'CLASSIC GA','BOEING':'AIRLINER','AIRBUS':'AIRLINER'}
 ALL_KEYS={label for label,_,_ in BUTTONS}
 LATERAL_KEYS={'FD','AP ENG','HDG','NAV','APPR','B/C'}
-VERT_KEYS={'ALT','ALT SEL','VS','IAS','CLIMB','DSC','▲ UP','▼ DN','VNV','VNAV'}
+CORE_VERT={'ALT','ALT SEL','VS','▲ UP','▼ DN'}
+VERT_KEYS=CORE_VERT|{'IAS','TO/GA','VNV','VNAV'}
 THRUST_KEYS={'A/T ARM','A/T SPD','A/T OFF'}
 ADVANCED_KEYS=THRUST_KEYS|{'VNV','VNAV','LNAV'}
-CORE_VERT={'ALT','VS','ALT SEL'}
 CORE_KEYS=CORE_VERT|{'AP ENG'}
 KEY_COMMANDS={label:command for label,command,_ in BUTTONS}
 DIAL_VERTICAL={'ALT','VS','IAS'}
 DIAL_BY_COMMAND={c+suffix:k for k,c in DIAL_COMMANDS.items() for suffix in ('_up','_down')}
 KEY_BY_COMMAND={c:k for k,c,_ in BUTTONS}
-PROFILE_PRESETS={
- 'CLASSIC GA':{k for k,_,_ in BASE_BUTTONS},
- 'MODERN GA':(LATERAL_KEYS-{'B/C'})|CORE_VERT|{'ALT SEL','IAS','YAW ENG'},
- 'TRANSPORT':(LATERAL_KEYS-{'B/C'})|CORE_VERT|{'ALT SEL','IAS','YAW ENG','½ BANK'},
-}
-NATIVE_KEYS={
- 1:PROFILE_PRESETS['TRANSPORT'],
- 2:(LATERAL_KEYS-{'B/C'})|CORE_VERT|{'IAS','ALT SEL'},
- 3:LATERAL_KEYS|CORE_VERT,
- 4:LATERAL_KEYS|CORE_VERT|{'ALT SEL'},
- 5:LATERAL_KEYS,
- 6:LATERAL_KEYS|CORE_VERT,
- 7:LATERAL_KEYS|CORE_VERT|{'ALT SEL'},
- 8:LATERAL_KEYS|CORE_VERT|{'▲ UP','▼ DN'},
- 9:LATERAL_KEYS|CORE_VERT|{'ALT SEL','IAS','CLIMB','DSC','▲ UP','▼ DN'},
-}
-NATIVE_PROFILE={1:'TRANSPORT',2:'MODERN GA',9:'MODERN GA',
-                **{i:'CLASSIC GA' for i in range(3,9)}}
-# Distinct UAP layouts, not replicas of proprietary instrument panels.
-# None reserves a blank key position. Canonical command IDs stay unchanged.
-FAMILY_KEYS={
- 'DIAMOND':{'FD','AP ENG','HDG','NAV','APPR','B/C','ALT','ALT SEL','VS','IAS','VNV','▲ UP','▼ DN'},
- 'SAAB 340':{'FD','AP ENG','YAW ENG','HDG','NAV','APPR','CLIMB','ALT','ALT SEL','VS','IAS','▲ UP','▼ DN'},
- 'BARON':{'FD','AP ENG','YAW ENG','HDG','NAV','APPR','B/C','ALT','▲ UP','▼ DN'},
- 'BOEING':{'FD','AP ENG','YAW ENG','HDG','NAV','APPR','ALT','ALT SEL','VS','IAS','LNAV','VNAV','A/T ARM','A/T SPD','A/T OFF','½ BANK'},
- 'AIRBUS':{'FD','AP ENG','HDG','NAV','APPR','ALT','ALT SEL','VS','IAS','LNAV','VNAV','A/T ARM','A/T SPD','A/T OFF'},
-}
-LAYOUTS={
- 'DIAMOND':('FD','AP ENG',None,'HDG','NAV','APPR','B/C','VNV','ALT','ALT SEL','VS','IAS',None,None,'▲ UP','▼ DN'),
- 'SAAB 340':('FD','AP ENG','YAW ENG','HDG','NAV','APPR',None,'CLIMB','ALT','ALT SEL','VS','IAS',None,None,'▲ UP','▼ DN'),
- 'BARON':('FD','AP ENG','YAW ENG','HDG','NAV','APPR','B/C',None,'ALT','ALT SEL','VS',None,None,None,'▲ UP','▼ DN'),
- 'BOEING':('FD','AP ENG','YAW ENG','HDG','LNAV','NAV','APPR','VNAV','ALT','ALT SEL','VS','IAS','A/T ARM','A/T SPD','A/T OFF','½ BANK'),
- 'AIRBUS':('FD','AP ENG',None,'HDG','LNAV','NAV','APPR','VNAV','ALT','ALT SEL','VS','IAS','A/T ARM','A/T SPD','A/T OFF',None),
-}
-LABELS={
- 'DIAMOND':{'IAS':'FLC','APPR':'APR','ALT SEL':'ALT SEL'},
- 'MODERN GA':{'IAS':'FLC'},
- 'SAAB 340':{'ALT SEL':'ALTS'},
- 'BOEING':{'HDG':'HDG SEL','NAV':'VOR LOC','APPR':'APP','ALT':'ALT HLD','IAS':'LVL CHG','A/T SPD':'SPEED'},
- 'AIRBUS':{'LNAV':'NAV (FMS)','NAV':'LOC','IAS':'OP CLB/DES','VNAV':'FMS VNAV','A/T ARM':'A/THR ARM','A/T SPD':'A/THR SPD','A/T OFF':'A/THR OFF'},
-}
-PROFILE_PRESETS.update(FAMILY_KEYS)
+NATIVE_PROFILE={1:'AIRLINER',2:'MODERN GA',9:'MODERN GA',**{i:'CLASSIC GA' for i in range(3,9)}}
+# Same positions for every profile. One VNAV position, with native GA or FMS command.
+UNIVERSAL_LAYOUT=('FD','AP ENG','YAW ENG','HDG','LNAV',
+                  'NAV','APPR','B/C','VNV','A/T ARM',
+                  'ALT','ALT SEL','VS','IAS','A/T SPD',
+                  'TO/GA','½ BANK','▲ UP','▼ DN','A/T OFF')
 NAME_BYTES=48
-def aircraft_family(icao,t):
-    if icao in ('DA40','DA42','DA62','DA50') and t==2: return 'DIAMOND'
-    if icao=='SF34': return 'SAAB 340'
-    if icao in ('BE55','BE56','BE58') and t!=2: return 'BARON'
-    if re.fullmatch(r'B(?:73[0-9]|3[789]M|74[0-9]|75[0-9]|76[0-9]|77[0-9]|78[0-9]|77W|78X)',icao): return 'BOEING'
-    if re.fullmatch(r'A(?:31[89]|32[0-1]|20[0-9]|21[0-9]|30[0-9]|33[0-9]|34[0-9]|35[0-9]|38[0-9])|A(?:20|21|32|33)N',icao): return 'AIRBUS'
-    return None
+def native_transport_icao(icao):
+    # Retain the existing conservative A/T equipment proxy, not a separate layout.
+    return bool(re.fullmatch(r'B(?:73[0-9]|3[789]M|74[0-9]|75[0-9]|76[0-9]|77[0-9]|78[0-9]|77W|78X)|A(?:31[89]|32[0-1]|20[0-9]|21[0-9]|30[0-9]|33[0-9]|34[0-9]|35[0-9]|38[0-9])|A(?:20|21|32|33)N',icao))
 
 def key_layout(p):
-    family=p['active']
-    if family in LAYOUTS: return LAYOUTS[family]
-    keys=tuple(k for k,_,_ in BASE_BUTTONS)
-    if family=='MODERN GA' and p['native']==2:
-        return tuple('VNV' if k=='CLIMB' else k for k in keys)
-    if family=='CUSTOM':
-        selected=[k for k,_,_ in BUTTONS if k in p['requested_keys']]
-        # Keep AP disconnect and all selected functions available even with >16.
-        return tuple(selected[:16])+tuple(None for _ in range(max(0,16-len(selected))))
-    return keys
+    return tuple('VNAV' if k=='VNV' and p['native']==1 else k for k in UNIVERSAL_LAYOUT)
 
 def display_label(p,k):
-    if k=='ALT SEL': return 'CAPT ALT'
-    if p['active']=='MODERN GA' and p['native']!=2: return k
-    return LABELS.get(p['active'],{}).get(k,k)
+    return {'ALT SEL':'CAPT ALT','YAW ENG':'YD','IAS':'FLC','VNV':'VNAV'}.get(k,k)
 
 def thrust_feedback(v):
     arm,mode,on=v.get('at_arm'),v.get('at_enabled'),v.get('at_on')
@@ -179,6 +130,8 @@ def clean_preferences(raw):
     for key,entry in raw.items():
         if not isinstance(key,str) or len(key)>300 or not isinstance(entry,dict): continue
         choice=entry.get('choice')
+        if not isinstance(choice,str): continue
+        choice=LEGACY_PROFILES.get(choice,choice)
         if choice not in PROFILE_NAMES or choice=='AUTO': continue
         keys=entry.get('keys')
         keys=sorted({x for x in keys if isinstance(x,str) and x in ALL_KEYS}) if isinstance(keys,list) else []
@@ -186,77 +139,66 @@ def clean_preferences(raw):
     return out
 
 def custom_keys(keys):
-    # Prioritise mandatory controls when migrating older full custom layouts.
-    optional=[k for k,_,_ in BUTTONS if k in keys and k not in CORE_KEYS]
-    return CORE_KEYS|set(optional[:16-len(CORE_KEYS)])
+    return CORE_KEYS|(set(keys)&ALL_KEYS)
 
 def resolve_profile(v,prefs):
     identity=profile_identity(v)
     t=native_type(v)
+    icao=aircraft_icao(v)
     single=v.get('single_axis')==1 or t==5
+    pitch_capable=(v.get('single_axis')==0 or t in (1,2,3,4,6,7,8,9)) and not single
     entry=prefs.get(identity,{}) if identity else {}
     choice=entry.get('choice','AUTO')
+    choice=LEGACY_PROFILES.get(choice,choice) if isinstance(choice,str) else 'AUTO'
     if choice not in PROFILE_NAMES: choice='AUTO'
-    # Generic/custom AP is not a verified model. Keep common functions; use
-    # manual CUSTOM to enable additional controls the user has verified.
-    family=aircraft_family(aircraft_icao(v),t)
-    if choice=='AUTO':
-        active=NATIVE_PROFILE.get(t,'GENERIC')
-        keys=set(NATIVE_KEYS.get(t,LATERAL_KEYS|(CORE_VERT if v.get('single_axis')==0 else set())))
-        if v.get('ap_override')==1:
-            # Add-on controls are not reliably described by native AP type.
-            active='GENERIC'
-            keys=set(LATERAL_KEYS|(CORE_VERT if v.get('single_axis')==0 else set()))
-    elif choice=='CUSTOM':
-        active='CUSTOM'
-        keys=custom_keys(entry.get('keys',[]))
-    else:
-        active=choice
-        keys=set(PROFILE_PRESETS[choice])
-    if choice=='AUTO' and family:
-        active=family
-        # Aircraft type alone is not proof of native add-on compatibility.
-        if family=='DIAMOND' and t==2 and v.get('ap_override')==0:
-            keys=set(FAMILY_KEYS[family])
-        elif family in ('BOEING','AIRBUS') and t==1 and v.get('ap_override')==0:
-            keys=set(FAMILY_KEYS[family])
-        elif family in ('SAAB 340','BARON'):
-            if t in (3,4,6,7,8,9) and v.get('ap_override')==0:
-                keys=(set(FAMILY_KEYS[family])&set(NATIVE_KEYS[t]))|({'YAW ENG'} if family=='BARON' or family=='SAAB 340' else set())
-            else: keys &= FAMILY_KEYS[family]
-        else: keys &= FAMILY_KEYS[family]; keys.discard('IAS')
-    if active=='MODERN GA' and t==2 and v.get('ap_override')==0: keys.add('VNV')
-    # Advanced functions require a compatible native AP AND fresh capability
-    # readbacks. Generic autothrottle arm=1 is NOT evidence of installation.
-    if active in ('BOEING','AIRBUS') and (t!=1 or v.get('ap_override')!=0): keys.discard('IAS')
-    if t!=2 or v.get('ap_override')!=0 or v.get('vnav') not in (0,1,2):
-        keys.discard('VNV')
-    native_airliner=(t==1 and v.get('ap_override')==0 and v.get('single_axis')==0 and family in ('BOEING','AIRBUS'))
-    if not native_airliner:
-        keys-=THRUST_KEYS|{'VNAV','LNAV'}
-    else:
-        if thrust_feedback(v)[1]<0: keys-=THRUST_KEYS
-        if v.get('fms_vnav') not in (0,1): keys.discard('VNAV')
-        if v.get('gpss') not in (0,2): keys.discard('LNAV')
-    # Vertical fundamentals are independent of the aircraft-specific layout.
-    pitch_capable=v.get('single_axis')==0 or t in (1,2,3,4,6,7,8,9)
+    active=NATIVE_PROFILE.get(t,'CLASSIC GA') if choice=='AUTO' else choice
+    native_ok=v.get('ap_override')==0
+    if choice=='AUTO' and v.get('ap_override')==1: active='CLASSIC GA'
+    requested=custom_keys(entry.get('keys',[])) if choice=='CUSTOM' else set(ALL_KEYS)
+    keys=LATERAL_KEYS&requested
     keys.add('AP ENG')
-    if pitch_capable and not single: keys|=CORE_VERT
-    else: keys-=CORE_VERT
-    if single: keys-=VERT_KEYS|THRUST_KEYS
+    if pitch_capable: keys|=CORE_VERT
+    # Optional native functions are capability requests, never simulated overrides.
+    # Explicit Custom choice can request additional verified equipment.
+    explicit=lambda k: choice=='CUSTOM' and k in requested
+    modern=active in ('MODERN GA','AIRLINER') or explicit('IAS')
+    if pitch_capable and modern and (native_ok and t in (1,2,9) or explicit('IAS')):
+        keys.add('IAS')
+    if v.get('yaw') in (0,1) and (v.get('yaw')==1 or
+            (native_ok and (t in (1,9) or icao in ('TBM7','TBM8','TBM9','TBM0','SF34'))) or explicit('YAW ENG')):
+        keys.add('YAW ENG')
+    if pitch_capable and v.get('toga_vert') in (0,1,2) and v.get('toga_lat') in (0,2) and (
+            (native_ok and t in (1,2,9)) or explicit('TO/GA')):
+        keys.add('TO/GA')
+    if v.get('bank') in (0,1,2,3,4,5,6) and len({v.get('bank'+str(i)) for i in range(6) if isinstance(v.get('bank'+str(i)),(int,float)) and v['bank'+str(i)]>0})>=2 and (
+            (native_ok and t in (1,2,9)) or explicit('½ BANK')):
+        keys.add('½ BANK')
+    if pitch_capable and native_ok and t==2 and (active=='MODERN GA' or explicit('VNV') or explicit('VNAV')) and v.get('vnav') in (0,1,2):
+        keys.add('VNV')
+    # Airliner VNAV can use thrust; preserve existing A/T equipment guard.
+    native_airliner=pitch_capable and native_ok and t==1 and v.get('single_axis')==0
+    airliner_enabled=active=='AIRLINER' or choice=='CUSTOM'
+    if native_airliner and airliner_enabled:
+        if v.get('gpss') in (0,2): keys.add('LNAV')
+        if native_transport_icao(icao) and thrust_feedback(v)[1]>=0:
+            keys|=THRUST_KEYS
+            if v.get('fms_vnav') in (0,1): keys.add('VNAV')
+    if choice=='CUSTOM': keys&=requested|CORE_KEYS|({'VNV','VNAV'} if requested&{'VNV','VNAV'} else set())
+    if single or not pitch_capable: keys-=VERT_KEYS|THRUST_KEYS
     if not identity: keys.clear()
-    # Selection and capture are distinct native functions. An available ALT
-    # hold mode must not lock the encoder merely because ALT SEL is absent.
-    # Requests adjust the native altitude dial; they never arm altitude capture.
     dials={'HDG','CRS','qnh'}
-    if pitch_capable and not single and keys&{'ALT','ALT SEL'}: dials.add('ALT')
-    if 'VS' in keys: dials.add('VS')
-    if ('IAS' in keys or 'CLIMB' in keys or 'A/T SPD' in keys) and v.get('mach_mode')!=1 and (t!=1 or v.get('mach_mode')==0): dials.add('IAS')
-    if not identity: dials.clear()
+    if pitch_capable: dials|={'ALT','VS'}
+    # Native units; when Mach selected, require valid Mach target readback.
+    mach_capable=bool(keys&{'IAS','A/T SPD'} and pitch_capable and native_ok and (
+        t==1 or (t==2 and icao in ('TBM7','TBM8','TBM9','TBM0'))) and
+        v.get('mach_mode') in (0,1))
+    if keys&({'IAS','A/T SPD'}) and (v.get('mach_mode')==0 or
+            (mach_capable and v.get('mach_mode')==1 and 0<v.get('speed_target',0)<2)):
+        dials.add('IAS')
+    if not identity: dials.clear(); mach_capable=False
     return dict(identity=identity,native=t,model=AP_MODELS.get(t,'UNKNOWN AP'),choice=choice,
-                active=active,single=single,keys=frozenset(keys),dials=frozenset(dials),
-                addon=v.get('ap_override')==1,name=aircraft_name(v),
-                requested_keys=frozenset(custom_keys(entry.get('keys',[]))) if choice=='CUSTOM' else frozenset(keys))
+                active=active,single=single,keys=frozenset(keys),dials=frozenset(dials),mach=mach_capable,
+                addon=v.get('ap_override')==1,name=aircraft_name(v),requested_keys=frozenset(requested))
 
 def valid_target(host,port):
     # Native UDP is unauthenticated. Support trusted local IPv4/LAN only.
@@ -338,7 +280,7 @@ OPTIONAL = {'gs':AP+'glideslope_status', 'servos':AP+'servos_on',
  'gps2_vertical':'sim/cockpit/radios/gps2_has_glideslope',
  'gpss':AP+'gpss_status','vnav':AP+'vnav_status',
  'fms_vnav':AP+'fms_vnav','at_arm':AP+'autothrottle_arm','at_enabled':AP+'autothrottle_enabled','at_on':AP+'autothrottle_on',
- 'mach_mode':'sim/cockpit/autopilot/airspeed_is_mach',
+ 'mach_mode':'sim/cockpit/autopilot/airspeed_is_mach','speed_target':AP+'airspeed_dial_kts_mach',
  'roll':AP+'roll_status','pitch':AP+'pitch_status',
  'toga_lat':AP+'TOGA_lateral_status','toga_vert':AP+'TOGA_status'}
 OPTIONAL.update({
@@ -581,14 +523,17 @@ def approach_monitor(v, pending=False, failed=False):
     # between axes is surfaced rather than assigning a misleading priority.
     lat_candidates=[(lat_label,nav),( 'HDG',hdg),('GPSS',gpss),('ROLL',roll)]
     vert_candidates=[(vertical_label,gs),('ALT',alt),('VS',vs),('IAS',ias),('VNAV',vnav),('PIT',pitch)]
+    toga_lat=checked_mode(v,'toga_lat',0,32768,issues)
+    toga_vert=checked_mode(v,'toga_vert',0,65536,issues)
+    go_label='TO' if v.get('ground')==1 else 'GA'
     if bits is not None:
-        lat_candidates.extend((('GA',2 if bits&32768 else 0),('HDG HOLD',2 if bits&1048576 else 0),
+        lat_candidates.extend(((go_label,toga_lat),('HDG HOLD',2 if bits&1048576 else 0),
                                ('RATE',2 if bits&2097152 else 0),('TRK',2 if bits&4194304 else 0)))
-        vert_candidates.extend((('GA',2 if bits&65536 else 0),('FPA',2 if bits&8388608 else 0),
+        vert_candidates.extend(((go_label,toga_vert),('FPA',2 if bits&8388608 else 0),
                                 ('VNAV SPD',2 if bits&8192 else 0)))
     else:
-        lat_candidates.append(('GA',mode_enum(v.get('toga_lat'))))
-        vert_candidates.append(('GA',mode_enum(v.get('toga_vert'))))
+        lat_candidates.append((go_label,toga_lat))
+        vert_candidates.append((go_label,toga_vert))
     # BC status can be active with a native nav engagement; label the
     # native NAV channel as BC only when the backcourse is actually active.
     if bc==1 and nav==2: lat_candidates[0]=(kind or 'NAV',nav)
@@ -600,8 +545,8 @@ def approach_monitor(v, pending=False, failed=False):
             if len(names)>1: issues.add(axis)
             return ('MODE ?',1)
         return (names[0],2) if names else ('---',-1) if any(status is None for _,status in candidates) else ('OFF',0)
-    lat=active_slot(lat_candidates,'LAT',{'NAV','HDG','GPSS','ROLL','BC'})
-    vert=active_slot(vert_candidates,'VERT',{'GS','ALT','VS','IAS','VNAV','PITCH'})
+    lat=active_slot(lat_candidates,'LAT',{'NAV','HDG','GPSS','ROLL','BC','TOGA_LAT'})
+    vert=active_slot(vert_candidates,'VERT',{'GS','ALT','VS','IAS','VNAV','PITCH','TOGA_VERT'})
     lat_arm=(lat_label,1) if nav==1 or bc==1 else ('?',1) if nav is None else ('—',0)
     arms=[name for name,state in ((vertical_label,gs),('ALT',alt),('VNAV',vnav)) if state==1]
     vert_arm=('+'.join(arms),1) if arms else ('?',1) if gs is None or alt is None else ('—',0)
@@ -665,7 +610,7 @@ MODE_LOG_SECONDS=.2
 AP_COMMANDS={command for _,command,_ in BUTTONS}|set(CDI_COMMANDS.values())
 MODE_LOG_FIELDS=('ap_bits','heading','nav','gs','approach','alt','vs','ias','pitch','vnav',
                  'roll','bc','servos','fd','source','source_copilot','ap_side','ap_type',
-                 'single_axis','ap_override')
+                 'single_axis','ap_override','toga_lat','toga_vert','yaw','mach_mode','speed_target','at_arm','at_enabled','at_on')
 CONTEXT_LOG_FIELDS=('actual_alt','ALT','actual_vs','VS','actual_hdg','HDG','actual_ias',
                     'agl','ground','nav1_dme_nm','nav2_dme_nm','nav1_freq','nav2_freq',
                     'gs1_flag','gs2_flag','nav1_horizontal','nav2_horizontal')
@@ -1118,8 +1063,9 @@ class InstrumentFace:
             self.label(None,x+10,y+29,'ACT',9,'#a1a8a7',True,anchor='w')
             self.label('actual:'+{'IAS':'actual_ias','HDG':'actual_hdg','ALT':'actual_alt','VS':'actual_vs'}[k],
                        x+w-9,y+29,'---',17,'#e2e6e3',True,True,anchor='e',maxwidth=w-34)
-            self.label(None,x+10,y+51,'SEL',9,'#a1a8a7',True,anchor='w')
+            self.label('ias_sel_label' if k=='IAS' else None,x+10,y+51,'SEL',9,'#a1a8a7',True,anchor='w')
             self.label('sel:'+k,x+w-9,y+51,'---',23,color,True,True,anchor='e',maxwidth=w-34)
+        if k=='IAS': self.label('speed_hint',x+w/2,y+h-10,'',9,'#aab0ae',maxwidth=w-10)
         # Circular encoder: separate dark well, rim and highlighted inset.
         cx=x+w/2; cy=y+h-36; r=min(21,(h-72)/2)
         if is_baro: cy-=4
@@ -1207,17 +1153,17 @@ class InstrumentFace:
         if self.compact:
             dial_x=13; dial_y=39; dial_w=113; dial_h=148
             for i,k in enumerate(keys): self.dial(k,dial_x+i*117,dial_y,dial_w,dial_h)
-            # 4 x 4 mode keys, with adequate pitch for touch/mouse operation.
-            start=723; cell_w=(self.base_w-start-12)/4; cell_h=37
+            # 5 x 4 mode keys, with adequate pitch for touch/mouse operation.
+            start=723; cell_w=(self.base_w-start-12)/5; cell_h=37
             for i,label in enumerate(key_layout(self.panel.active_profile)):
-                if label is not None: self.key(label,start+(i%4)*cell_w,39+(i//4)*cell_h,cell_w-5,cell_h-5)
+                if label is not None: self.key(label,start+(i%5)*cell_w,39+(i//5)*cell_h,cell_w-5,cell_h-5)
             self.footer(204)
         else:
             dial_x=13; dial_y=39; pitch=(self.base_w-26)/len(keys)
             for i,k in enumerate(keys): self.dial(k,dial_x+i*pitch,dial_y,pitch-5,159)
-            pitch=(self.base_w-26)/4
+            pitch=(self.base_w-26)/5
             for i,label in enumerate(key_layout(self.panel.active_profile)):
-                if label is not None: self.key(label,13+(i%4)*pitch,211+(i//4)*45,pitch-6,39)
+                if label is not None: self.key(label,13+(i%5)*pitch,211+(i//5)*45,pitch-6,39)
             self.distances(13,396,self.base_w-26)
             self.footer(449)
         self.update_face()
@@ -1239,9 +1185,9 @@ class InstrumentFace:
         tribute=time.monotonic()<self.panel.tribute_until and not self.monitor.get('vertical_alert')
         at=thrust_feedback(self.values)[0]
         secondary=self.nav[1]
-        if p['active'] in ('BOEING','AIRBUS'):
+        if p['active']=='AIRLINER':
             if p['native']!=1 or p['addon']: at='UNVERIFIED'
-            secondary=('A/THR ' if p['active']=='AIRBUS' else 'A/T ')+at+' | '+secondary
+            secondary='A/T '+at+' | '+secondary
         self.set_text('nav1',TRIBUTE if tribute else secondary,
                       '#a4d8bc' if tribute else '#a9afad')
         v=self.values
@@ -1256,8 +1202,12 @@ class InstrumentFace:
             if self.ready and k in v:
                 value=f'{round(v[k]):+d}' if k=='VS' else f'{round(v[k])%360:03d}' if k=='HDG' else str(round(v[k]))
             else: value='---'
-            writable=k in self.panel.active_profile['dials']
+            if k=='IAS' and v.get('mach_mode')==1:
+                target=v.get('speed_target')
+                value=f'M{target:.2f}' if isinstance(target,(int,float)) and 0<target<2 else '---'
+            writable=k in self.panel.active_profile['dials'] and not (k=='IAS' and self.panel.speed_pending)
             self.set_text('sel:'+k,value,COLORS[k] if writable else '#858c8d')
+        self.set_text('speed_hint','KT/M: middle click' if p['mach'] else '', '#aab0ae')
         for k in ACTUAL:
             if not self.ready or k not in v: value='---'
             elif k=='qnh': value=f'{v[k]*33.8638866667:.0f}'
@@ -1283,8 +1233,8 @@ class InstrumentFace:
                                cx+3*scale*math.sin(angle),cy-3*scale*math.cos(angle))
         for name,(label,mode) in self.monitor['slots'].items():
             color=self.monitor.get('vertical_alert',mode) if name=='vert' else mode
-            if name=='vert' and label=='IAS' and p['active']!='AIRBUS': label=display_label(p,'IAS')
-            if name=='lat' and label=='GPSS' and p['active'] in ('BOEING','AIRBUS'): label='LNAV' if p['active']=='BOEING' else 'NAV (FMS)'
+            if name=='vert' and label=='IAS': label=display_label(p,'IAS')
+            if name=='lat' and label=='GPSS' and p['native']==1: label='LNAV'
             self.set_text('fma:'+name,label,FMA_COLORS[color])
         for label in self.key_parts: self.paint_key(label)
         for i,dot in self.gear_parts.items():
@@ -1393,6 +1343,7 @@ class InstrumentFace:
             k=action[1]
             if IS_MAC and k=='qnh' and e.state&1: self.panel.set_baro(29.92*33.8638866667)
             elif IS_MAC and k=='CRS' and e.state&1: self.panel.cycle_source()
+            elif IS_MAC and k=='IAS' and e.state&1: self.panel.toggle_speed_units()
             else: self.panel.nudge(k,-1,bool(e.state&1))
         return 'break'
 
@@ -1402,6 +1353,7 @@ class InstrumentFace:
         if action and action[0] in ('dial','knob'):
             if action[1]=='qnh': self.panel.set_baro(29.92*33.8638866667)
             elif action[1]=='CRS': self.panel.cycle_source()
+            elif action[1]=='IAS': self.panel.toggle_speed_units()
         elif action and action[0]=='cdi': self.panel.cycle_source()
         return 'break'
 
@@ -1425,7 +1377,7 @@ class Panel:
     def __init__(self):
         self.root=tk.Tk()
         self.root.withdraw()
-        self.root.title('Universal GA Autopilot • V3.1.2 UDP')
+        self.root.title('Universal GA Autopilot • V3.1.3 UDP')
         self.root.configure(bg='#141516')
         self.closing=False
         self.last_error_log=-10.
@@ -1456,6 +1408,7 @@ class Panel:
         self.root.minsize(FACE_MIN_W,FACE_MIN_H)
         self.ready=False; self.allowed=False
         self.baro_pending=None
+        self.speed_pending=None
         self.source_pending=None
         self.source_failed=None
         self.sock=self.new_socket(self.target)
@@ -1475,7 +1428,7 @@ class Panel:
             self.apply_mac_window()
             # Reapply when Aqua remaps the window, without grabbing focus.
             self.root.bind('<Map>',self.mac_mapped,add='+')
-        logger.info('v3.1.2 started: platform=%s, Tk=%s, native_mac=%s',
+        logger.info('v3.1.3 started: platform=%s, Tk=%s, native_mac=%s',
                     sys.platform,self.root.tk.call('info','patchlevel'),self.mac_native)
         self.poll()
     def new_socket(self,target):
@@ -1509,7 +1462,6 @@ class Panel:
     def set_profile_choice(self,identity,choice,keys=()):
         if not self.ready or not self.telemetry_fresh() or not identity or identity!=profile_identity(self.fresh_values()) or choice not in PROFILE_NAMES:
             return False
-        if choice=='CUSTOM' and len((set(keys)&ALL_KEYS)|CORE_KEYS)>16: return False
         if choice=='AUTO': self.preferences.pop(identity,None)
         else: self.preferences[identity]={'choice':choice,'keys':sorted(set(keys)&ALL_KEYS)}
         self.active_profile=resolve_profile(self.fresh_values(),self.preferences)
@@ -1543,7 +1495,7 @@ class Panel:
         if p['name']: label(p['name'],muted,wraplength=385).pack(fill='x')
         if p['single']: label('Single-axis AP: vertical commands are blocked.','#ffc66d').pack(fill='x')
         if p['addon']: label('Custom AP override: native capability may differ.','#ffc66d').pack(fill='x')
-        if p['active'] in ('BOEING','AIRBUS'): label('Native equivalents only. Custom FMGS/FMS requires an aircraft adapter.',muted,wraplength=385).pack(fill='x')
+        if p['active']=='AIRLINER': label('Native equivalents only. Custom FMGS/FMS requires an aircraft adapter.',muted,wraplength=385).pack(fill='x')
         if not identity: label('Connect to an aircraft to save its profile.',muted).pack(fill='x')
         choice=tk.StringVar(win,value=p['choice'])
         options=tk.Frame(body,bg=bg);options.pack(fill='x',pady=(6,0))
@@ -1559,9 +1511,9 @@ class Panel:
             tk.Radiobutton(options,text=title,variable=choice,value=name,command=refresh,
                            bg=bg,fg=fg,activebackground=bg,activeforeground=fg,selectcolor='#131719',
                            state='normal' if identity else 'disabled',anchor='w').pack(fill='x')
-        for i,(key,_,_) in enumerate(BUTTONS):
+        for i,key in enumerate(key_layout(p)):
             state='disabled' if key in CORE_KEYS or (p['single'] and key in VERT_KEYS) else 'normal'
-            tk.Checkbutton(custom,text=display_label(p,key) if key=='ALT SEL' else key,variable=variables[key],bg='#171b1d',fg=fg,
+            tk.Checkbutton(custom,text=display_label(p,key),variable=variables[key],bg='#171b1d',fg=fg,
                            activebackground='#171b1d',activeforeground=fg,selectcolor='#111415',
                            state=state,anchor='w').grid(row=i//4,column=i%4,sticky='w',padx=2)
         network=tk.Frame(body,bg=bg);network.pack(fill='x',pady=(12,0))
@@ -1580,8 +1532,6 @@ class Panel:
             dest=valid_target(host.get(),port.get())
             if dest is None:
                 error.set('Enter a trusted local IPv4 address and valid port.');return
-            if choice.get()=='CUSTOM' and sum(var.get() for key,var in variables.items() if key not in CORE_KEYS)>12:
-                error.set('Choose up to 12 optional controls plus AP ENG, ALT, CAPT ALT and VS.');return
             if identity and identity!=profile_identity(self.fresh_values()):
                 error.set('Aircraft changed or telemetry expired. Reopen settings.');return
             try:
@@ -1660,6 +1610,7 @@ class Panel:
             self.baro_pending=None
             self.source_pending=None
             self.source_failed=None
+            self.speed_pending=None
             return False
         return True
     def log_error(self,context,exc_info):
@@ -1674,6 +1625,7 @@ class Panel:
         self.baro_pending=None
         self.source_pending=None
         self.source_failed=None
+        self.speed_pending=None
         self.last_sub=-10.
         self.last_render=0.
         self.active_profile=resolve_profile({},self.preferences)
@@ -1750,10 +1702,11 @@ class Panel:
             if item[1] in KEY_BY_COMMAND and KEY_BY_COMMAND[item[1]] not in policy['keys']: return False
             if item[1] in DIAL_BY_COMMAND and DIAL_BY_COMMAND[item[1]] not in policy['dials']: return False
             fresh=self.fresh_values()
-            if item[1]=='NAV' and policy['active'] in ('BOEING','AIRBUS'):
+            if item[1]=='knots_mach_toggle' and (not policy['mach'] or self.speed_pending): return False
+            if item[1] in ('airspeed_up','airspeed_down') and self.speed_pending: return False
+            if item[1]=='NAV' and policy['native']==1:
                 src=fresh.get('source')
                 if fresh.get('ap_side')!=0 or src not in (0,1): return False
-                if policy['active']=='AIRBUS' and radio_kind(fresh.get('nav%d_freq'%(src+1)))!='LOC': return False
             if item[1]=='autothrottle_on' and fresh.get('at_arm')!=1: return False
             if item[1] in ('autothrottle_arm','autothrottle_on') and fresh.get('at_enabled') not in (-1,0,1,2,3): return False
             if item[1] in APPROACH_COMMANDS and (self.source_pending is not None or self.source_failed is not None
@@ -1801,6 +1754,11 @@ class Panel:
             self.baro_pending=(hpa,time.monotonic())
         except OSError:
             self.ready=False; self.baro_pending=None
+    def toggle_speed_units(self):
+        v=self.fresh_values()
+        if self.enqueue(('cmd','knots_mach_toggle')):
+            self.speed_pending=(1-int(v['mach_mode']),time.monotonic())
+
     def nudge(self,k,steps,coarse):
         if not self.commands_allowed(): return
         if k not in resolve_profile(self.fresh_values(),self.preferences)['dials']: return
@@ -1842,6 +1800,8 @@ class Panel:
                             self.last_render=0.
                         if key=='qnh' and self.baro_pending and abs(value*33.8638866667-self.baro_pending[0])<0.15:
                             self.baro_pending=None
+            if self.speed_pending and (self.values.get('mach_mode')==self.speed_pending[0] or now-self.speed_pending[1]>1.5):
+                self.speed_pending=None
             fresh=self.telemetry_fresh(now)
             if (not fresh or any(now-self.received.get(k,float('-inf'))>=FRESH_SECONDS for k in OPTIONAL
                                  if not k.startswith('ui_name')) or now-self.last_sub>=15) and now-self.last_sub>=2:
@@ -1855,6 +1815,7 @@ class Panel:
                 self.baro_pending=None
                 self.source_pending=None
                 self.source_failed=None
+                self.speed_pending=None
             elif self.source_pending and (now-self.source_pending[1]>1.25 or 'source' not in self.fresh_navigation(now)):
                 self.source_failed=self.source_pending[0]
                 self.source_pending=None
@@ -1881,6 +1842,7 @@ class Panel:
             icao=aircraft_icao(v)
             current=resolve_profile(v if self.ready else {},self.preferences)
             if current!=self.active_profile:
+                if current['identity']!=self.active_profile['identity']: self.speed_pending=None
                 self.active_profile=current
                 self.face.press=None
                 logger.info('PROFILE aircraft=%s native=%s selection=%s effective=%s single_axis=%s',
@@ -1908,6 +1870,9 @@ class Panel:
                     if n is None: n=-1
                     if state in ('nav','bc') and n==2 and monitor['slots']['lat'][1]!=2: n=-1
                     if state=='approach' and n==2 and monitor['slots']['appr'][1]!=2: n=1
+                if state=='toga':
+                    tl=checked_mode(v,'toga_lat',0,32768,set());tv=checked_mode(v,'toga_vert',0,65536,set())
+                    n=-1 if tl is None or tv is None else 2 if tl==2 and tv==2 else 1 if tl==2 or tv in (1,2) else 0
                 if state=='alt_arm':
                     confirmed=checked_mode(v,'alt',32,16384,set())
                     n=1 if confirmed==1 else -1 if confirmed is None else 0
@@ -1944,94 +1909,56 @@ class Panel:
         self.root.destroy()
 
 def adaptive_self_test():
-    def plane(code,ap_type,single=0,name=''):
+    def plane(code,t,single=0,**kwargs):
         v={f'icao{i}':ord(c) for i,c in enumerate(code.ljust(4,'\0'))}
-        v.update(ap_type=ap_type,single_axis=single)
-        raw=name.encode('utf-8')
-        v.update({f'ui_name{i}':x for i,x in enumerate(raw+b'\0') if i<NAME_BYTES})
-        return v
-    for t in range(1,10):
-        v=plane('C172',t)
-        r=resolve_profile(v,{})
-        assert r['native']==t and r['active']==NATIVE_PROFILE[t] and r['keys']==NATIVE_KEYS[t]
-    a=plane('C172',2,name='Cessna 172 G1000')
-    b=plane('C172',7,name='Cessna 172 analog')
-    c=plane('C172',2,name='Other Cessna 172 G1000')
-    assert len({profile_identity(a),profile_identity(b),profile_identity(c)})==3
-    pref={profile_identity(a):{'choice':'CLASSIC GA','keys':[]}}
-    assert resolve_profile(a,pref)['choice']=='CLASSIC GA'
-    assert resolve_profile(b,pref)['choice']=='AUTO' and resolve_profile(c,pref)['choice']=='AUTO'
-    # Manual template cannot enable pitch on confirmed single-axis native AP.
-    one=plane('C172',5,1)
-    for choice in ('AUTO','CLASSIC GA','MODERN GA','TRANSPORT','CUSTOM'):
-        r=resolve_profile(one,{profile_identity(one):{'choice':choice,'keys':list(ALL_KEYS)}})
-        assert not (r['keys']&VERT_KEYS) and not (r['dials']&DIAL_VERTICAL)
-        assert 'AP ENG' in r['keys']
-    assert CORE_VERT<=resolve_profile(plane('C172',3),{})['keys']
-    assert 'ALT' in resolve_profile(plane('C172',3),{})['dials']
-    assert 'ALT SEL' in resolve_profile(plane('C172',4),{})['keys']
-    for code,t in [('BE58',0),('BE58',8),('P28A',0),('C172',6)]:
+        v.update(ap_type=t,single_axis=single,ap_override=0,yaw=0,toga_lat=0,toga_vert=0,
+                 bank=1,bank0=10,bank1=20,vnav=0,gpss=0,fms_vnav=0,at_arm=0,at_enabled=-1,at_on=0,mach_mode=0,speed_target=120)
+        v.update(kwargs);return v
+    for code,t in [('BE58',0),('BE58',8),('C172',3),('DA62',2),('SF34',9),('TBM9',2),('B738',1),('A320',1)]:
         v=plane(code,t)
-        policy=resolve_profile(v,{})
-        assert {'ALT','VS'}<=policy['dials'] and CORE_VERT<=policy['keys'] and CORE_VERT<=set(key_layout(policy))
-        assert 'ALT' not in resolve_profile(dict(v,single_axis=1),{})['dials']
-        assert {'ALT','VS'}<=resolve_profile(v,{profile_identity(v):{'choice':'CUSTOM','keys':['HDG']}})['dials']
-    ambiguous=plane('BE58',0)
-    ambiguous.pop('single_axis')
+        for choice in PROFILE_NAMES:
+            pref={profile_identity(v):{'choice':choice,'keys':sorted(ALL_KEYS)}}
+            r=resolve_profile(v,pref)
+            assert CORE_VERT<=r['keys'] and CORE_VERT<=set(key_layout(r))
+            assert {'ALT','VS'}<=r['dials'] and len(key_layout(r))==20
+            assert {'TO/GA','YAW ENG','A/T SPD'}<=set(key_layout(r))
+            assert not resolve_profile(dict(v,single_axis=1),pref)['keys']&VERT_KEYS
+        assert resolve_profile(v,{})['active']==NATIVE_PROFILE.get(t,'CLASSIC GA')
+    tbm=resolve_profile(plane('TBM9',2),{})
+    assert {'IAS','VNV','YAW ENG','TO/GA','B/C','½ BANK'}<=tbm['keys'] and tbm['mach']
+    assert not tbm['keys']&THRUST_KEYS
+    assert 'IAS' in resolve_profile(plane('TBM9',2,mach_mode=1,speed_target=.6),{})['dials']
+    assert 'IAS' not in resolve_profile(plane('TBM9',2,mach_mode=1,speed_target=120),{})['dials']
+    a=plane('B738',1)
+    assert THRUST_KEYS|{'LNAV','VNAV','IAS'}<=resolve_profile(a,{})['keys']
+    assert not resolve_profile(dict(a,ap_override=1),{})['keys']&ADVANCED_KEYS
+    assert not resolve_profile(dict(a,at_arm=2),{})['keys']&THRUST_KEYS
+    assert not resolve_profile(plane('C172',2,at_arm=1,at_enabled=1,at_on=1),{})['keys']&THRUST_KEYS
+    assert not resolve_profile(plane('C172',5,1),{})['keys']&VERT_KEYS
+    ambiguous=plane('BE58',0);ambiguous.pop('single_axis')
     assert 'ALT' not in resolve_profile(ambiguous,{})['dials']
-    assert 'ALT' in resolve_profile(dict(plane('BE58',0),ap_override=1),{})['dials']
-    unknown=plane('P28A',0)
-    assert resolve_profile(unknown,{})['active']=='GENERIC'
-    assert resolve_profile(dict(a,ap_override=1),{})['active']=='GENERIC'
-    custom={profile_identity(a):{'choice':'CUSTOM','keys':['HDG','VS','unrecognized']}}
-    assert resolve_profile(a,custom)['keys']==CORE_KEYS|{'HDG'}
-    assert resolve_profile(a,custom)['dials']=={'HDG','CRS','qnh','VS','ALT'}
-    assert resolve_profile({},pref)['keys']==set()
-    assert clean_preferences({'bad':{'choice':'CUSTOM','keys':['HDG',None,3,'bad']}})=={'bad':{'choice':'CUSTOM','keys':['HDG']}}
+    assert resolve_profile({}, {})['keys']==set()
+    assert clean_preferences({'old':{'choice':'BOEING','keys':['HDG']}})['old']['choice']=='AIRLINER'
+    assert clean_preferences({'old':{'choice':'BARON','keys':[]}})['old']['choice']=='CLASSIC GA'
+    assert clean_preferences({'old':{'choice':'DIAMOND','keys':[]}})['old']['choice']=='MODERN GA'
     assert valid_target('127.0.0.1','49000')==('127.0.0.1',49000)
     assert valid_target('192.168.1.22',49000)==('192.168.1.22',49000)
     assert valid_target('8.8.8.8',49000) is None
     assert valid_target('127.0.0.1',0) is None
     assert valid_target('not-an-ip',49000) is None
-    # Save/read migration: no loss of existing geometry/night settings.
+    pref={profile_identity(a):{'choice':'CLASSIC GA','keys':[]}}
     with tempfile.TemporaryDirectory() as folder:
         path=Path(folder)/'settings.json'
         save_geometry(path,'1200x230+0+0',True,pref,('192.168.1.22',49000))
         data=read_json_object(path)
         assert data['night_mode'] and clean_preferences(data['adaptive_profiles'])==pref
         assert valid_target(**data['udp_target'])==('192.168.1.22',49000)
-    ready=dict(ap_override=0,vnav=0,gpss=0,fms_vnav=0,at_arm=0,at_enabled=-1,at_on=0,mach_mode=0)
-    def fam(code,t,**kwargs): return resolve_profile(dict(plane(code,t),**(ready|kwargs)),{})
-    diamond=fam('DA62',2)
-    assert diamond['active']=='DIAMOND' and {'IAS','VNV','ALT SEL'}<=diamond['keys'] and not (diamond['keys']&THRUST_KEYS)
-    assert display_label(diamond,'IAS')=='FLC'
-    saab=fam('SF34',9)
-    assert saab['active']=='SAAB 340' and {'IAS','CLIMB','ALT SEL'}<=saab['keys'] and not (saab['keys']&THRUST_KEYS)
-    baron=fam('BE58',8)
-    assert baron['active']=='BARON' and 'IAS' not in baron['keys'] and CORE_VERT<=baron['keys'] and not (baron['keys']&THRUST_KEYS)
-    for code,family in [('B738','BOEING'),('B38M','BOEING'),('A320','AIRBUS'),('A20N','AIRBUS'),('A333','AIRBUS')]:
-        r=fam(code,1)
-        assert r['active']==family and THRUST_KEYS|{'LNAV','VNAV','IAS'}<=r['keys']
-        assert len(key_layout(r))==16
-        assert not fam(code,1,ap_override=1)['keys']&ADVANCED_KEYS
-        assert not fam(code,1,at_arm=2)['keys']&THRUST_KEYS
-        assert 'IAS' not in fam(code,1,mach_mode=1)['dials']
-    assert not fam('C172',2,at_arm=1,at_enabled=1,at_on=1)['keys']&THRUST_KEYS
     assert thrust_feedback(dict(at_arm=1,at_enabled=1,at_on=1))==('SPD',2)
     assert thrust_feedback(dict(at_arm=1,at_enabled=2,at_on=1))==('REF',2)
     assert thrust_feedback(dict(at_arm=1,at_enabled=3,at_on=1))==('IDLE',2)
     assert thrust_feedback(dict(at_arm=1,at_enabled=1,at_on=0))==('NOT ACTIVE',1)
     assert thrust_feedback({})==('?',-1)
-    for code,t in [('BE58',0),('BE58',8),('P28A',0),('C172',3),('DA62',2),('SF34',9),('B738',1),('A320',1)]:
-        v=plane(code,t)
-        for choice in PROFILE_NAMES:
-            r=resolve_profile(v,{profile_identity(v):{'choice':choice,'keys':sorted(ALL_KEYS)}})
-            assert CORE_VERT<=r['keys'] and CORE_VERT<=set(key_layout(r)),(code,choice,r)
-            assert {'ALT','VS'}<=r['dials'] and display_label(r,'ALT SEL')=='CAPT ALT'
-            assert len(key_layout(r))==16
-            assert not (resolve_profile(dict(v,single_axis=1),{profile_identity(v):{'choice':choice,'keys':sorted(ALL_KEYS)}})['keys']&VERT_KEYS)
-    print('PASS: Diamond, Saab, Baron, Boeing, Airbus profiles, advanced command capability and thrust feedback',flush=True)
-    print('PASS: adaptive AP types, manual/custom policy, per-variant preferences, single-axis guards and LAN settings',flush=True)
+    print('PASS: universal layout, three capability profiles, legacy migration, core vertical modes, optional native commands and stale guards',flush=True)
 
 def fma_self_test():
     adaptive_self_test()
@@ -2154,7 +2081,7 @@ def native_smoke_test(folder):
         panel.root.update()
         if not panel.root.winfo_viewable() or not panel.root.overrideredirect():
             raise RuntimeError('Bundled instrument window is not visible/borderless')
-        if len(panel.face.key_parts)!=len(BASE_BUTTONS) or 'CRS' not in panel.face.knob_parts:
+        if len(panel.face.key_parts)!=len(UNIVERSAL_LAYOUT) or 'CRS' not in panel.face.knob_parts:
             raise RuntimeError('Bundled instrument did not draw')
         if not any(action[0]=='cdi' for action,_ in panel.face.hits):
             raise RuntimeError('Bundled CDI button is missing')
@@ -2234,7 +2161,7 @@ def native_smoke_test(folder):
             raise RuntimeError('Single-axis command safety guard failed')
         no_writes()
         identity=panel.active_profile['identity']
-        if not panel.set_profile_choice(identity,'TRANSPORT'): raise RuntimeError('Manual single-axis profile failed')
+        if not panel.set_profile_choice(identity,'AIRLINER'): raise RuntimeError('Manual single-axis profile failed')
         if panel.enqueue(('cmd','altitude_hold')): raise RuntimeError('Manual profile bypassed native single-axis guard')
         no_writes()
         values.update(ap_type=2,single_axis=0,alt=2,ap_bits=2|16384)
@@ -2306,7 +2233,7 @@ def native_smoke_test(folder):
         values.update(ap_type=1,single_axis=0,ap_override=0,mach_mode=0,
                       at_arm=0,at_enabled=-1,at_on=0,fms_vnav=0,gpss=0,source=0)
         feed(); drain()
-        if panel.active_profile['active']!='BOEING' or 'A/T ARM' not in panel.face.key_parts:
+        if panel.active_profile['active']!='AIRLINER' or 'A/T ARM' not in panel.face.key_parts:
             raise RuntimeError('Boeing adaptive layout missing')
         click(('key','A/T SPD'));no_writes()
         click(('key','A/T ARM'))
@@ -2330,13 +2257,37 @@ def native_smoke_test(folder):
         values.update({f'icao{i}':ord(c) for i,c in enumerate('DA62')})
         values.update(ap_type=2,ap_override=0,at_arm=1,at_enabled=0,at_on=0,vnav=0)
         feed();drain()
-        if panel.active_profile['active']!='DIAMOND' or 'VNV' not in panel.face.key_parts or 'A/T SPD' in panel.face.key_parts:
+        if panel.active_profile['active']!='MODERN GA' or 'VNV' not in panel.face.key_parts or 'A/T SPD' in panel.active_profile['keys']:
             raise RuntimeError('Diamond adaptive layout missing')
         click(('key','IAS'))
         if command_packet('level_change') not in drain(): raise RuntimeError('Native FLC request failed')
         click(('key','VNV'))
         if command_packet('vnav') not in drain(): raise RuntimeError('Native GA VNV request failed')
         if panel.enqueue(('cmd','autothrottle_on')): raise RuntimeError('GA autothrottle guard failed')
+        values.update({f'icao{i}':ord(c) for i,c in enumerate('TBM9')})
+        values.update(yaw=0,toga_lat=0,toga_vert=0,mach_mode=0,speed_target=120,ground=0)
+        feed();drain()
+        click(('key','YAW ENG'))
+        if command_packet('sim/systems/yaw_damper_toggle') not in drain(): raise RuntimeError('TBM YD command missing')
+        values['yaw']=1;feed();drain()
+        if panel.face.modes['YAW ENG']!=2: raise RuntimeError('YD readback missing')
+        click(('key','TO/GA'))
+        if command_packet('take_off_go_around') not in drain(): raise RuntimeError('Native TOGA command missing')
+        if panel.face.modes['TO/GA']!=0: raise RuntimeError('Premature TOGA indication')
+        values.update(toga_lat=2,toga_vert=2,heading=0,alt=0,nav=0,gs=0,approach=0,ap_bits=32768|65536)
+        feed();drain();fma_value('lat','GA');fma_value('vert','GA')
+        if panel.face.modes['TO/GA']!=2: raise RuntimeError('TOGA native readback missing')
+        # Native units command with no speculative change, then native speed increment.
+        x,y=center(('knob','IAS'))
+        panel.face.canvas.event_generate(middle,x=x,y=y);panel.root.update()
+        if command_packet('knots_mach_toggle') not in drain(): raise RuntimeError('Mach toggle command missing')
+        panel.nudge('IAS',1,False);no_writes()
+        values.update(mach_mode=1,speed_target=.55);feed();drain()
+        if panel.face.canvas.itemcget(panel.face.texts['sel:IAS'][0],'text')!='M0.55': raise RuntimeError('Mach target readback missing')
+        panel.nudge('IAS',1,False)
+        if command_packet('airspeed_up') not in drain(): raise RuntimeError('Native Mach increment missing')
+        values.update(toga_lat=0,toga_vert=0,mach_mode=0,speed_target=120)
+        feed();drain()
         # Regression: generic/Baron ALT hold without ALT SEL used to lock
         # the encoder. Actual GUI click and coarse wheel dispatch only native
         # altitude increment/decrement, never altitude capture or dataref writes.
