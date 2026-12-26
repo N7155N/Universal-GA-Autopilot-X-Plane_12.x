@@ -1,6 +1,12 @@
-# Universal GA Autopilot v3.1.3 — private release project
+# Universal GA Autopilot v3.1.4 — private release project
 
 A standalone desktop autopilot panel for X-Plane 12, using native UDP (localhost port 49000 by default; configurable for a trusted local network). No FlyWithLua or telemetry bridge is required.
+
+## V3.1.4 — Aircraft identification fallback
+
+- Valid UDP telemetry no longer requires an ICAO identifier. A verified aircraft UI name is used when ICAO is absent.
+- With neither identifier, basic native GA commands and manual profile selection remain available while telemetry is fresh. Anonymous choices are temporary, not saved to disk; advanced functions remain restricted. Confirmed single-axis restrictions and command readback are unchanged.
+- Aircraft name fallback does not install servos or guarantee that an aircraft accepts native AP commands. No Lua required.
 
 ## V3.1.3 — Simplified universal architecture
 
@@ -83,9 +89,9 @@ Go to **Actions → Build Universal GA Autopilot → Run workflow**. Select all 
 
 | Platform | Release file |
 |---|---|
-| Windows x64 | `Universal_GA_Autopilot_v3.1.3_Windows_x64.exe` |
-| Apple Silicon Mac | `Universal_GA_Autopilot_v3.1.3_AppleSilicon.dmg` |
-| Linux x64 | `Universal_GA_Autopilot_v3.1.3_Linux_x64.tar.gz` |
+| Windows x64 | `Universal_GA_Autopilot_v3.1.4_Windows_x64.exe` |
+| Apple Silicon Mac | `Universal_GA_Autopilot_v3.1.4_AppleSilicon.dmg` |
+| Linux x64 | `Universal_GA_Autopilot_v3.1.4_Linux_x64.tar.gz` |
 
 Users need only the corresponding native download. On macOS, open the DMG and drag the app to Applications. On Linux, extract the tar.gz and run the native executable; a graphical desktop and a compatible glibc-based system (Ubuntu 22.04 or newer baseline) are required. No Python installation or X-Plane file modifications are necessary. For affected users, remove only the old TelemetryBridge_AutoGate_v05.lua from FlyWithLua's active Scripts directory before restarting X-Plane.
 
