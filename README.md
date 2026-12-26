@@ -1,6 +1,14 @@
-# Universal GA Autopilot v2.9.4 — private release project
+# Universal GA Autopilot v2.9.5 — private release project
 
 A standalone desktop autopilot panel for X-Plane 12, using the native localhost UDP interface on port 49000. No FlyWithLua or telemetry bridge is required.
+
+## V2.9.5 — Native approach monitoring & flight mode annunciation
+
+- Independent lateral/vertical active and armed modes across the top FMA strip, with AP/FD and approach readback. Green denotes native active, amber denotes armed/partial or caution; unknown is marked rather than fabricated. APPR capture indication requires both native lateral and vertical capture.
+- Distinguishes VOR, LOC, GPS, GPSS, BC, GS and GP using the native selected AP-side navigation source, radio channel, and optional simulator guidance telemetry. The pilot CDI control remains pilot-side; a differing copilot AP source is shown separately. Integrated/aircraft-specific modes are identified conservatively; unknown sources stay generic.
+- Independent horizontal and vertical radio signal monitoring; captured-mode signal loss is red. GPS vertical availability may not confirm barometric VNAV, so GP uncertainty is shown without declaring a false ILS loss. Native mode enum versus autopilot-state bit conflicts show MODE CHECK. No capture override, forced autopilot mode or automatic disconnect.
+- NAV, APPR and B/C requests wait through a CDI source-change acknowledgement. A failed change shows CDI NOT CONFIRMED; click CDI again to retry. Heading, altitude and autopilot disengagement controls remain available. The FMA and original gear-warning audio are read-only except for deliberate pilot button commands.
+- Internal build checks exercise synthetic ILS capture progression, source selection, lost signals, GP/BC and conflicts on all three platforms. Native Mac GUI tests also exercise the actual button/UDP path. Actual X-Plane flights, including aircraft-specific autopilots, still require cockpit verification.
 
 ## V2.9.4 — Northern Lights edition
 
@@ -29,9 +37,9 @@ Go to **Actions → Build Universal GA Autopilot → Run workflow**. Select all 
 
 | Platform | Release file |
 |---|---|
-| Windows x64 | `Universal_GA_Autopilot_v2.9.4_Windows_x64.exe` |
-| Apple Silicon Mac | `Universal_GA_Autopilot_v2.9.4_AppleSilicon.dmg` |
-| Linux x64 | `Universal_GA_Autopilot_v2.9.4_Linux_x64.tar.gz` |
+| Windows x64 | `Universal_GA_Autopilot_v2.9.5_Windows_x64.exe` |
+| Apple Silicon Mac | `Universal_GA_Autopilot_v2.9.5_AppleSilicon.dmg` |
+| Linux x64 | `Universal_GA_Autopilot_v2.9.5_Linux_x64.tar.gz` |
 
 Users need only the corresponding native download. On macOS, open the DMG and drag the app to Applications. On Linux, extract the tar.gz and run the native executable; a graphical desktop and a compatible glibc-based system (Ubuntu 22.04 or newer baseline) are required. No Python installation or X-Plane file modifications are necessary. For affected users, remove only the old TelemetryBridge_AutoGate_v05.lua from FlyWithLua's active Scripts directory before restarting X-Plane.
 
