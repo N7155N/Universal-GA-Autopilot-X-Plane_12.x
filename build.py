@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "Universal_GA_Autopilot.py"
 SOUND = ROOT / "GA_GearWarning.wav"
 RELEASE = ROOT / "release"
-VERSION = "2.9.4"
+VERSION = "2.9.5"
 STEM = "Universal_GA_Autopilot"
 MAC_NAME = "Universal GA Autopilot"
 BUNDLE_ID = "org.universalga.autopilot"
@@ -47,6 +47,7 @@ def stage_inputs(work):
     inputs.mkdir()
     compile(SOURCE.read_bytes(), str(SOURCE), "exec")
     validate_wav(SOUND)
+    run(sys.executable, SOURCE, "--fma-self-test")
     source = inputs / SOURCE.name
     sound = inputs / SOUND.name
     shutil.copyfile(SOURCE, source)
