@@ -1,4 +1,4 @@
-"""Universal GA autopilot panel V2.9.6 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
+"""Universal GA autopilot panel V3.0.0 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
 import tkinter as tk
 from tkinter import font as tkfont
 import math
@@ -6,7 +6,7 @@ try:
     import winsound
 except ImportError:
     winsound=None
-import socket, struct, json, time
+import socket, struct, json, time, ipaddress
 import subprocess, sys, os, tempfile, re, logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -41,6 +41,133 @@ COURSE_REFS={0:'nav1_obs',1:'nav2_obs',2:'gps_course'}
 APPROACH_COMMANDS={'NAV','approach','back_course'}
 NAV_COMMANDS=set(CDI_COMMANDS.values()) | {c+suffix for c in COURSE_COMMANDS.values() for suffix in ('_up','_down')}
 ALLOWED_COMMANDS={c for _,c,_ in BUTTONS} | {c+suffix for c in DIAL_COMMANDS.values() for suffix in ('_up','_down')} | NAV_COMMANDS
+# Native Plane Maker autopilot types. These are capability templates, not
+# proof that a third-party aircraft accepts every native command.
+AP_MODELS={0:'CUSTOM AP',1:'AIRLINER',2:'GFC 700',3:'S-TEC 55',4:'S-TEC 55 + ALT',
+           5:'KAP 140 1 AXIS',6:'KAP 140 2 AXIS',7:'KAP 140 + ALT',
+           8:'PIPER AUTOCONTROL',9:'COLLINS FCS-65'}
+PROFILE_NAMES=('AUTO','CLASSIC GA','MODERN GA','TRANSPORT','CUSTOM')
+ALL_KEYS={label for label,_,_ in BUTTONS}
+LATERAL_KEYS={'FD','AP ENG','HDG','NAV','APPR','B/C'}
+VERT_KEYS={'ALT','ALT SEL','VS','IAS','CLIMB','DSC','▲ UP','▼ DN'}
+CORE_VERT={'ALT','VS'}
+KEY_COMMANDS={label:command for label,command,_ in BUTTONS}
+DIAL_VERTICAL={'ALT','VS','IAS'}
+DIAL_BY_COMMAND={c+suffix:k for k,c in DIAL_COMMANDS.items() for suffix in ('_up','_down')}
+KEY_BY_COMMAND={c:k for k,c,_ in BUTTONS}
+PROFILE_PRESETS={
+ 'CLASSIC GA':ALL_KEYS,
+ 'MODERN GA':(LATERAL_KEYS-{'B/C'})|CORE_VERT|{'ALT SEL','IAS','YAW ENG'},
+ 'TRANSPORT':(LATERAL_KEYS-{'B/C'})|CORE_VERT|{'ALT SEL','IAS','YAW ENG','½ BANK'},
+}
+NATIVE_KEYS={
+ 1:PROFILE_PRESETS['TRANSPORT'],
+ 2:(LATERAL_KEYS-{'B/C'})|CORE_VERT|{'IAS','ALT SEL'},
+ 3:LATERAL_KEYS|CORE_VERT,
+ 4:LATERAL_KEYS|CORE_VERT|{'ALT SEL'},
+ 5:LATERAL_KEYS,
+ 6:LATERAL_KEYS|CORE_VERT,
+ 7:LATERAL_KEYS|CORE_VERT|{'ALT SEL'},
+ 8:LATERAL_KEYS|CORE_VERT|{'▲ UP','▼ DN'},
+ 9:LATERAL_KEYS|CORE_VERT|{'ALT SEL','IAS','CLIMB','DSC','▲ UP','▼ DN'},
+}
+NATIVE_PROFILE={1:'TRANSPORT',2:'MODERN GA',9:'MODERN GA',
+                **{i:'CLASSIC GA' for i in range(3,9)}}
+NAME_BYTES=48
+
+def aircraft_icao(v):
+    chars=[]
+    for i in range(4):
+        x=v.get(f'icao{i}')
+        if not isinstance(x,(int,float)) or not math.isfinite(x) or int(x)!=x: return ''
+        if x==0: break
+        if not 32<=x<127: return ''
+        chars.append(chr(int(x)))
+    return ''.join(chars).strip()
+
+def aircraft_name(v):
+    # Optional UDP byte indexing, not a filesystem lookup. Never invent a name
+    # from missing/malformed bytes; return the verified prefix only if complete.
+    data=bytearray()
+    for i in range(NAME_BYTES):
+        x=v.get(f'ui_name{i}')
+        if not isinstance(x,(int,float)) or not math.isfinite(x) or int(x)!=x or not 0<=x<=255: return ''
+        if x==0: break
+        data.append(int(x))
+    try: name=data.decode('utf-8').strip()
+    except UnicodeDecodeError: return ''
+    return name if name and all(c.isprintable() for c in name) else ''
+
+def native_type(v):
+    t=v.get('ap_type')
+    return int(t) if t in AP_MODELS else None
+
+def profile_identity(v):
+    icao=aircraft_icao(v)
+    if not icao: return None
+    t=native_type(v)
+    # Distinguish known avionics variants even when ICAO codes match.
+    return json.dumps([icao,t,aircraft_name(v)],ensure_ascii=True,separators=(',',':'))
+
+def clean_preferences(raw):
+    out={}
+    if not isinstance(raw,dict): return out
+    for key,entry in raw.items():
+        if not isinstance(key,str) or len(key)>300 or not isinstance(entry,dict): continue
+        choice=entry.get('choice')
+        if choice not in PROFILE_NAMES or choice=='AUTO': continue
+        keys=entry.get('keys')
+        keys=sorted({x for x in keys if isinstance(x,str) and x in ALL_KEYS}) if isinstance(keys,list) else []
+        out[key]={'choice':choice,'keys':keys}
+    return out
+
+def resolve_profile(v,prefs):
+    identity=profile_identity(v)
+    t=native_type(v)
+    single=v.get('single_axis')==1 or t==5
+    entry=prefs.get(identity,{}) if identity else {}
+    choice=entry.get('choice','AUTO')
+    if choice not in PROFILE_NAMES: choice='AUTO'
+    # Generic/custom AP is not a verified model. Keep common functions; use
+    # manual CUSTOM to enable additional controls the user has verified.
+    if choice=='AUTO':
+        active=NATIVE_PROFILE.get(t,'GENERIC')
+        keys=set(NATIVE_KEYS.get(t,LATERAL_KEYS|(CORE_VERT if v.get('single_axis')==0 else set())))
+        if v.get('ap_override')==1:
+            # Add-on controls are not reliably described by native AP type.
+            active='GENERIC'
+            keys=set(LATERAL_KEYS|(CORE_VERT if v.get('single_axis')==0 else set()))
+    elif choice=='CUSTOM':
+        active='CUSTOM'
+        keys=set(entry.get('keys',[]))&ALL_KEYS
+    else:
+        active=choice
+        keys=set(PROFILE_PRESETS[choice])
+    keys.add('AP ENG') # always preserve deliberate AP disconnect access
+    if single: keys-=VERT_KEYS
+    if not identity: keys.clear()
+    # ALT selection is only writable if altitude preselection was enabled.
+    dials={'HDG','CRS','qnh'}
+    if 'ALT SEL' in keys: dials.add('ALT')
+    if 'VS' in keys: dials.add('VS')
+    if 'IAS' in keys or 'CLIMB' in keys: dials.add('IAS')
+    if not identity: dials.clear()
+    return dict(identity=identity,native=t,model=AP_MODELS.get(t,'UNKNOWN AP'),choice=choice,
+                active=active,single=single,keys=frozenset(keys),dials=frozenset(dials),
+                addon=v.get('ap_override')==1,name=aircraft_name(v))
+
+def valid_target(host,port):
+    # Native UDP is unauthenticated. Support trusted local IPv4/LAN only.
+    try:
+        ip=ipaddress.IPv4Address(str(host).strip())
+        if not any(ip in ipaddress.IPv4Network(n) for n in
+                   ('127.0.0.0/8','10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','169.254.0.0/16','100.64.0.0/10')):
+            return None
+        p=int(port)
+        if str(port).strip()!=str(p) or not 1<=p<=65535: return None
+        return str(ip),p
+    except (ValueError,TypeError): return None
+
 COMPACT_W=1217
 COMPACT_H=232
 def course_state(values):
@@ -127,6 +254,7 @@ OPTIONAL.update({
     'actual_vs': 'sim/cockpit2/gauges/indicators/vvi_fpm_pilot',
     'ap_type': 'sim/aircraft/autopilot/preconfigured_ap_type',
     'single_axis': 'sim/aircraft/autopilot/single_axis_autopilot',
+    **{f'ui_name{i}':f'sim/aircraft/view/acf_ui_name[{i}]' for i in range(NAME_BYTES)},
     **{f'gs{n}_dots_{side}': RADIO_IND+f'nav{n}_vdef_dots_{side}'
        for n in (1,2) for side in ('pilot','copilot')},
     'area_qnh_pas': 'sim/weather/aircraft/qnh_pas',
@@ -189,14 +317,17 @@ def load_profiles(path):
         profiles[aircraft] = clean
     return profiles
 
-def save_geometry(path, geometry, night_mode=False):
+def save_geometry(path, geometry, night_mode=False, preferences=None, target=None):
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8',
                                         dir=path.parent, prefix=path.name+'.',
                                         delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump({'geometry':geometry, 'face_version':1, 'night_mode':bool(night_mode)}, stream)
+            data={'geometry':geometry, 'face_version':1, 'night_mode':bool(night_mode)}
+            if preferences is not None: data['adaptive_profiles']=preferences
+            if target is not None: data['udp_target']={'host':target[0],'port':target[1]}
+            json.dump(data, stream)
         os.replace(temporary, path)
     except OSError:
         if temporary:
@@ -839,7 +970,9 @@ class InstrumentFace:
 
     def top_row(self):
         w=self.base_w
-        self.label('status',15,18,self.status,12,'#e2b65e',True,anchor='w',maxwidth=170 if self.compact else 140)
+        self.label('status',15,11,self.status,11,'#e2b65e',True,anchor='w',maxwidth=170 if self.compact else 140)
+        self.label('profile_status',15,24,'AUTO • PROFILE ▾',10,'#83d6e7',True,anchor='w',maxwidth=170 if self.compact else 140)
+        self.hit(('profile',None),9,15,170 if self.compact else 140,16)
         # Annunciators share a recessed black strip.
         x=190 if self.compact else 160
         lamp_w=(w-x-66)/len(FMA_FIELDS)
@@ -987,6 +1120,10 @@ class InstrumentFace:
 
     def update_face(self):
         self.set_text('status',self.status,'#95e4ad' if self.ready else '#e5bf77')
+        p=self.panel.active_profile
+        token=('AUTO' if p['choice']=='AUTO' else 'MAN')+' • '+p['active']+' ▾'
+        self.set_text('profile_status',token if self.ready else 'PROFILE / UDP ▾',
+                      '#83d6e7' if p['choice']=='AUTO' else '#ffc66d')
         self.set_text('nav0',self.nav[0],FMA_COLORS.get(self.monitor['colour'],'#a8d6df') if self.monitor['colour'] else '#a8d6df')
         # Brief decorative credit only in the secondary navigation text row.
         # Connection, GS/GP, AP modes, source, course and all warnings stay visible.
@@ -1005,7 +1142,8 @@ class InstrumentFace:
             if self.ready and k in v:
                 value=f'{round(v[k]):+d}' if k=='VS' else f'{round(v[k])%360:03d}' if k=='HDG' else str(round(v[k]))
             else: value='---'
-            self.set_text('sel:'+k,value)
+            writable=k in self.panel.active_profile['dials']
+            self.set_text('sel:'+k,value,COLORS[k] if writable else '#858c8d')
         for k in ACTUAL:
             if not self.ready or k not in v: value='---'
             elif k=='qnh': value=f'{v[k]*33.8638866667:.0f}'
@@ -1040,6 +1178,10 @@ class InstrumentFace:
     def paint_key(self,label):
         if label not in self.key_parts: return
         mode=self.modes.get(label,0) if self.ready else -1
+        # Keep native active/armed lamps visible even if the selected policy
+        # disables their command. The key label is muted and click is blocked.
+        enabled=label in self.panel.active_profile['keys']
+        if not enabled and mode not in (1,2): mode=-1
         if label in ('NAV','APPR','B/C') and (self.panel.source_pending is not None or self.panel.source_failed is not None
             or self.values.get('source') not in SOURCE_NAMES):
             # Inhibit new mode requests while retaining the actual FMA modes.
@@ -1048,9 +1190,9 @@ class InstrumentFace:
         if self.panel.night_mode and mode in (0,-1):
             # Only inactive/disabled keys are tinted; armed/active modes unchanged.
             face_color,fg,light=('#30483b','#b5d6c1','#1b3125') if mode==0 else ('#24382e','#849e8e','#14271d')
-        pressed=self.press==('key',label) and self.ready
-        if self.key_cache.get(label)==(mode,pressed): return
-        self.key_cache[label]=(mode,pressed)
+        pressed=self.press==('key',label) and self.ready and enabled
+        if self.key_cache.get(label)==(mode,pressed,enabled): return
+        self.key_cache[label]=(mode,pressed,enabled)
         rim,face,bands,top,bottom,led,txt=self.key_parts[label]
         self.canvas.itemconfigure(rim,fill=shade(face_color,1.30 if not pressed else .65))
         self.canvas.itemconfigure(face,fill=shade(face_color,.78 if pressed else 1))
@@ -1060,7 +1202,7 @@ class InstrumentFace:
         self.canvas.itemconfigure(top,fill=shade(face_color,.7 if pressed else 1.55))
         self.canvas.itemconfigure(bottom,fill=shade(face_color,1.25 if pressed else .55))
         self.canvas.itemconfigure(led,fill=light)
-        self.canvas.itemconfigure(txt,fill=fg)
+        self.canvas.itemconfigure(txt,fill=fg if enabled else '#777c7c')
 
     def edge(self,x,y):
         margin=7
@@ -1082,7 +1224,7 @@ class InstrumentFace:
         action=None if edge else self.at(e.x,e.y)
         if action:
             kind,k=action
-            if kind=='key' and not self.ready: return 'break'
+            if kind=='key' and (not self.ready or k not in self.panel.active_profile['keys']): return 'break'
             self.press=action
             if kind=='key': self.paint_key(k)
         else:
@@ -1120,6 +1262,7 @@ class InstrumentFace:
         elif kind=='horn': self.panel.test_horn()
         elif kind=='cdi': self.panel.cycle_source()
         elif kind=='night': self.panel.toggle_night()
+        elif kind=='profile': self.panel.show_settings()
         elif kind=='key':
             command=next(c for label,c,_ in BUTTONS if label==k)
             self.panel.enqueue(('cmd',command))
@@ -1166,7 +1309,7 @@ class Panel:
     def __init__(self):
         self.root=tk.Tk()
         self.root.withdraw()
-        self.root.title('Universal GA Autopilot • V2.9.6 UDP')
+        self.root.title('Universal GA Autopilot • V3.0.0 UDP')
         self.root.configure(bg='#141516')
         self.closing=False
         self.last_error_log=-10.
@@ -1182,6 +1325,12 @@ class Panel:
         self.screens=screen_rectangles(self.root)
         settings=read_json_object(CONFIG)
         self.night_mode=settings.get('night_mode') is True
+        self.preferences=clean_preferences(settings.get('adaptive_profiles'))
+        stored=settings.get('udp_target')
+        self.target=valid_target(stored.get('host'),stored.get('port')) if isinstance(stored,dict) else None
+        self.target=self.target or TARGET
+        self.active_profile=resolve_profile({},self.preferences)
+        self.settings_window=None
         self.tribute_until=time.monotonic()+TRIBUTE_SECONDS
         geometry=parse_geometry(settings.get('geometry')) if settings.get('face_version')==1 else None
         if not visible_geometry(geometry,self.screens):
@@ -1193,8 +1342,7 @@ class Panel:
         self.baro_pending=None
         self.source_pending=None
         self.source_failed=None
-        self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
-        self.sock.bind(('127.0.0.1',0)); self.sock.setblocking(False)
+        self.sock=self.new_socket(self.target)
         self.received={}; self.last_sub=-10.; self.last_render=0.; self.poll_job=None
         self.values={}; self.wheel_remainder={}
         self._horn_process=None; self._horn_wav=gear_sound_path(); self.horn_on=False
@@ -1211,9 +1359,124 @@ class Panel:
             self.apply_mac_window()
             # Reapply when Aqua remaps the window, without grabbing focus.
             self.root.bind('<Map>',self.mac_mapped,add='+')
-        logger.info('v2.9.6 started: platform=%s, Tk=%s, native_mac=%s',
+        logger.info('v3.0.0 started: platform=%s, Tk=%s, native_mac=%s',
                     sys.platform,self.root.tk.call('info','patchlevel'),self.mac_native)
         self.poll()
+    def new_socket(self,target):
+        sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+        try:
+            sock.bind(('127.0.0.1' if target[0].startswith('127.') else '0.0.0.0',0))
+            sock.setblocking(False)
+            return sock
+        except OSError:
+            sock.close()
+            raise
+    def persist(self):
+        save_geometry(CONFIG,geometry_string((self.root.winfo_width(),self.root.winfo_height(),
+                      self.root.winfo_x(),self.root.winfo_y())),self.night_mode,self.preferences,self.target)
+    def change_target(self,target):
+        if target==self.target: return
+        new=self.new_socket(target) # don't tear down an existing connection on bind failure
+        for idx in IDS:
+            try: self.sock.sendto(subscription(idx,0),self.target)
+            except OSError: pass
+        self.sock.close()
+        self.sock=new
+        self.target=target
+        self.wheel_remainder.clear()
+        self.active_profile=resolve_profile({},self.preferences)
+        self.invalidate('Waiting for UDP telemetry…')
+        logger.info('UDP target changed to %s:%s',*target)
+    def fresh_values(self,now=None):
+        if now is None: now=time.monotonic()
+        return {k:v for k,v in self.values.items() if now-self.received.get(k,float('-inf'))<FRESH_SECONDS}
+    def set_profile_choice(self,identity,choice,keys=()):
+        if not self.ready or not self.telemetry_fresh() or not identity or identity!=profile_identity(self.fresh_values()) or choice not in PROFILE_NAMES:
+            return False
+        if choice=='AUTO': self.preferences.pop(identity,None)
+        else: self.preferences[identity]={'choice':choice,'keys':sorted(set(keys)&ALL_KEYS)}
+        self.active_profile=resolve_profile(self.fresh_values(),self.preferences)
+        self.face.press=None
+        self.last_render=0.
+        self.face.update_face()
+        self.persist()
+        logger.info('PROFILE selection=%s native=%s effective=%s',choice,self.active_profile['model'],self.active_profile['active'])
+        return True
+    def show_settings(self):
+        if self.settings_window is not None and self.settings_window.winfo_exists():
+            self.settings_window.lift();return
+        p=self.active_profile
+        identity=p['identity'] if self.ready else None
+        win=tk.Toplevel(self.root)
+        self.settings_window=win
+        win.title('Universal GA • Profile & UDP')
+        win.configure(bg='#202528')
+        win.resizable(False,False)
+        try: win.attributes('-topmost',True)
+        except tk.TclError: pass
+        win.transient(self.root)
+        win.geometry(f'+{max(0,self.root.winfo_x()+12)}+{max(0,self.root.winfo_y()+34)}')
+        bg='#202528'; fg='#e2e6e5'; muted='#aab7b9'
+        body=tk.Frame(win,bg=bg,padx=16,pady=13);body.pack(fill='both',expand=True)
+        def label(text,colour=fg,**kw):
+            return tk.Label(body,text=text,bg=bg,fg=colour,anchor='w',justify='left',**kw)
+        label('AUTOPILOT PROFILE',font=(self.ui_family,13,'bold')).pack(fill='x')
+        aircraft=aircraft_icao(self.face.values) if self.ready else 'Not connected'
+        label(f"{aircraft}  |  Native: {p['model']}",'#85d4a9').pack(fill='x',pady=(4,0))
+        if p['name']: label(p['name'],muted,wraplength=385).pack(fill='x')
+        if p['single']: label('Single-axis AP: vertical commands are blocked.','#ffc66d').pack(fill='x')
+        if p['addon']: label('Custom AP override: native capability may differ.','#ffc66d').pack(fill='x')
+        if not identity: label('Connect to an aircraft to save its profile.',muted).pack(fill='x')
+        choice=tk.StringVar(win,value=p['choice'])
+        options=tk.Frame(body,bg=bg);options.pack(fill='x',pady=(6,0))
+        custom=tk.Frame(body,bg='#171b1d',padx=7,pady=6)
+        variables={k:tk.BooleanVar(win,value=k in p['keys']) for k in ALL_KEYS}
+        error=tk.StringVar(win,value='')
+        def refresh():
+            if choice.get()=='CUSTOM' and identity:
+                if not custom.winfo_ismapped(): custom.pack(fill='x',before=network,pady=(5,0))
+            else: custom.pack_forget()
+        for name in PROFILE_NAMES:
+            title='AUTO — native recognition' if name=='AUTO' else name
+            tk.Radiobutton(options,text=title,variable=choice,value=name,command=refresh,
+                           bg=bg,fg=fg,activebackground=bg,activeforeground=fg,selectcolor='#131719',
+                           state='normal' if identity else 'disabled',anchor='w').pack(fill='x')
+        for i,(key,_,_) in enumerate(BUTTONS):
+            state='disabled' if key=='AP ENG' or (p['single'] and key in VERT_KEYS) else 'normal'
+            tk.Checkbutton(custom,text=key,variable=variables[key],bg='#171b1d',fg=fg,
+                           activebackground='#171b1d',activeforeground=fg,selectcolor='#111415',
+                           state=state,anchor='w').grid(row=i//4,column=i%4,sticky='w',padx=2)
+        network=tk.Frame(body,bg=bg);network.pack(fill='x',pady=(12,0))
+        tk.Label(network,text='SIMULATOR UDP',bg=bg,fg=fg,font=(self.ui_family,12,'bold')).grid(row=0,column=0,columnspan=2,sticky='w')
+        host=tk.StringVar(win,value=self.target[0]); port=tk.StringVar(win,value=str(self.target[1]))
+        for row,caption,var,width in ((1,'IPv4 address',host,23),(2,'Port',port,9)):
+            tk.Label(network,text=caption,bg=bg,fg=muted).grid(row=row,column=0,sticky='w',pady=3)
+            tk.Entry(network,textvariable=var,width=width,bg='#101619',fg=fg,insertbackground=fg).grid(row=row,column=1,sticky='w',padx=9)
+        label('Local / trusted LAN only. Default: 127.0.0.1 : 49000.',muted,wraplength=380).pack(fill='x',pady=(4,0))
+        tk.Label(body,textvariable=error,bg=bg,fg='#ff746e',wraplength=390,justify='left').pack(fill='x')
+        bar=tk.Frame(body,bg=bg);bar.pack(fill='x',pady=(7,0))
+        def dismiss():
+            self.settings_window=None
+            win.destroy()
+        def apply():
+            dest=valid_target(host.get(),port.get())
+            if dest is None:
+                error.set('Enter a trusted local IPv4 address and valid port.');return
+            if identity and identity!=profile_identity(self.fresh_values()):
+                error.set('Aircraft changed or telemetry expired. Reopen settings.');return
+            try:
+                if identity and not self.set_profile_choice(identity,choice.get(),[k for k,x in variables.items() if x.get()]):
+                    error.set('Profile not saved: aircraft unavailable.');return
+                self.change_target(dest)
+                self.persist()
+            except OSError:
+                error.set('Could not open UDP connection. Check the address.');return
+            dismiss()
+        tk.Button(bar,text='Cancel',command=dismiss).pack(side='right',padx=(5,0))
+        tk.Button(bar,text='Apply',command=apply,bg='#365e44',fg='white').pack(side='right')
+        win.protocol('WM_DELETE_WINDOW',dismiss)
+        win.bind('<Escape>',lambda e:dismiss())
+        refresh()
     def toggle_night(self):
         # UI only. No UDP commands, subscription changes, or AP state changes.
         self.night_mode=not self.night_mode
@@ -1293,6 +1556,7 @@ class Panel:
         self.source_failed=None
         self.last_sub=-10.
         self.last_render=0.
+        self.active_profile=resolve_profile({},self.preferences)
         self.face.ready=False
         self.face.status=message
         self.face.values={}
@@ -1361,11 +1625,15 @@ class Panel:
     def enqueue(self,item):
         if item[0] != 'cmd' or item[1] not in ALLOWED_COMMANDS: return False
         if self.commands_allowed():
+            policy=resolve_profile(self.fresh_values(),self.preferences)
+            # Validate against fresh telemetry again, not just rendered state.
+            if item[1] in KEY_BY_COMMAND and KEY_BY_COMMAND[item[1]] not in policy['keys']: return False
+            if item[1] in DIAL_BY_COMMAND and DIAL_BY_COMMAND[item[1]] not in policy['dials']: return False
             if item[1] in APPROACH_COMMANDS and (self.source_pending is not None or self.source_failed is not None
                     or self.fresh_navigation().get('source') not in SOURCE_NAMES):
                 return False
             try:
-                self.sock.sendto(command_packet(item[1]),TARGET)
+                self.sock.sendto(command_packet(item[1]),self.target)
                 if item[1] in AP_COMMANDS:
                     logger.info('AP CMD sent=%s state=%s',item[1],diagnostic_context({k:v for k,v in self.values.items()
                                 if time.monotonic()-self.received.get(k,float('-inf'))<FRESH_SECONDS}))
@@ -1402,12 +1670,13 @@ class Panel:
         hpa=max(800,min(1100,hpa))
         packet=struct.pack('<5sf500s',b'DREF\0',hpa/33.8638866667,REFS['qnh'].encode())
         try:
-            self.sock.sendto(packet,TARGET)
+            self.sock.sendto(packet,self.target)
             self.baro_pending=(hpa,time.monotonic())
         except OSError:
             self.ready=False; self.baro_pending=None
     def nudge(self,k,steps,coarse):
         if not self.commands_allowed(): return
+        if k not in resolve_profile(self.fresh_values(),self.preferences)['dials']: return
         if k=='CRS':
             self.nudge_course(steps,coarse)
             return
@@ -1434,7 +1703,7 @@ class Panel:
             for _ in range(200):
                 try: data,addr=self.sock.recvfrom(65535)
                 except BlockingIOError: break
-                if addr[0]!=TARGET[0] or data[:4]!=b'RREF': continue
+                if addr[0]!=self.target[0] or data[:4]!=b'RREF': continue
                 for offset in range(5,len(data)-7,8):
                     idx,value=struct.unpack_from('<if',data,offset)
                     if idx in IDS and math.isfinite(value):
@@ -1447,11 +1716,12 @@ class Panel:
                         if key=='qnh' and self.baro_pending and abs(value*33.8638866667-self.baro_pending[0])<0.15:
                             self.baro_pending=None
             fresh=self.telemetry_fresh(now)
-            if (not fresh or any(now-self.received.get(k,float('-inf'))>=FRESH_SECONDS for k in OPTIONAL)) and now-self.last_sub>=2:
+            if (not fresh or any(now-self.received.get(k,float('-inf'))>=FRESH_SECONDS for k in OPTIONAL
+                                 if not k.startswith('ui_name')) or now-self.last_sub>=15) and now-self.last_sub>=2:
                 for idx,key in IDS.items():
-                    self.sock.sendto(subscription(idx,2 if key.startswith('icao') or key.startswith('bank') or key in ('ap_type','single_axis') else 10),TARGET)
+                    self.sock.sendto(subscription(idx,1 if key.startswith('ui_name') else 2 if key.startswith('icao') or key.startswith('bank') or key in ('ap_type','single_axis') else 10),self.target)
                 self.last_sub=now
-            icao=''.join(chr(int(self.values.get(f'icao{i}',0))) for i in range(4) if 32<=self.values.get(f'icao{i}',0)<127)
+            icao=aircraft_icao(self.values)
             self.allowed=fresh and bool(icao)
             self.ready=self.allowed
             if not self.ready:
@@ -1481,7 +1751,13 @@ class Panel:
             self.face.ready=self.ready
             self.face.status=msg
             self.face.values=v
-            icao=''.join(chr(int(v.get(f'icao{i}',0))) for i in range(4) if 32<=v.get(f'icao{i}',0)<127)
+            icao=aircraft_icao(v)
+            current=resolve_profile(v if self.ready else {},self.preferences)
+            if current!=self.active_profile:
+                self.active_profile=current
+                self.face.press=None
+                logger.info('PROFILE aircraft=%s native=%s selection=%s effective=%s single_axis=%s',
+                            icao,current['model'],current['choice'],current['active'],current['single'])
             self.update_gear(v if self.ready else {},icao)
             profile=PROFILES.get(icao,{})
             monitor=approach_monitor(v if self.ready else {},self.source_pending is not None,self.source_failed is not None)
@@ -1528,13 +1804,62 @@ class Panel:
         except Exception:
             logger.exception('Error stopping gear warning at exit')
         for idx in IDS:
-            try: self.sock.sendto(subscription(idx,0),TARGET)
+            try: self.sock.sendto(subscription(idx,0),self.target)
             except OSError: pass
         self.sock.close()
-        save_geometry(CONFIG,geometry_string((self.root.winfo_width(),self.root.winfo_height(),self.root.winfo_x(),self.root.winfo_y())),self.night_mode)
+        self.persist()
         self.root.destroy()
 
+def adaptive_self_test():
+    def plane(code,ap_type,single=0,name=''):
+        v={f'icao{i}':ord(c) for i,c in enumerate(code.ljust(4,'\0'))}
+        v.update(ap_type=ap_type,single_axis=single)
+        raw=name.encode('utf-8')
+        v.update({f'ui_name{i}':x for i,x in enumerate(raw+b'\0') if i<NAME_BYTES})
+        return v
+    for t in range(1,10):
+        v=plane('C172',t)
+        r=resolve_profile(v,{})
+        assert r['native']==t and r['active']==NATIVE_PROFILE[t] and r['keys']==NATIVE_KEYS[t]
+    a=plane('C172',2,name='Cessna 172 G1000')
+    b=plane('C172',7,name='Cessna 172 analog')
+    c=plane('C172',2,name='Other Cessna 172 G1000')
+    assert len({profile_identity(a),profile_identity(b),profile_identity(c)})==3
+    pref={profile_identity(a):{'choice':'CLASSIC GA','keys':[]}}
+    assert resolve_profile(a,pref)['choice']=='CLASSIC GA'
+    assert resolve_profile(b,pref)['choice']=='AUTO' and resolve_profile(c,pref)['choice']=='AUTO'
+    # Manual template cannot enable pitch on confirmed single-axis native AP.
+    one=plane('C172',5,1)
+    for choice in ('AUTO','CLASSIC GA','MODERN GA','TRANSPORT','CUSTOM'):
+        r=resolve_profile(one,{profile_identity(one):{'choice':choice,'keys':list(ALL_KEYS)}})
+        assert not (r['keys']&VERT_KEYS) and not (r['dials']&DIAL_VERTICAL)
+        assert 'AP ENG' in r['keys']
+    assert 'ALT SEL' not in resolve_profile(plane('C172',3),{})['keys']
+    assert 'ALT SEL' in resolve_profile(plane('C172',4),{})['keys']
+    unknown=plane('P28A',0)
+    assert resolve_profile(unknown,{})['active']=='GENERIC'
+    assert resolve_profile(dict(a,ap_override=1),{})['active']=='GENERIC'
+    custom={profile_identity(a):{'choice':'CUSTOM','keys':['HDG','VS','unrecognized']}}
+    assert resolve_profile(a,custom)['keys']=={'AP ENG','HDG','VS'}
+    assert resolve_profile(a,custom)['dials']=={'HDG','CRS','qnh','VS'}
+    assert resolve_profile({},pref)['keys']==set()
+    assert clean_preferences({'bad':{'choice':'CUSTOM','keys':['HDG',None,3,'bad']}})=={'bad':{'choice':'CUSTOM','keys':['HDG']}}
+    assert valid_target('127.0.0.1','49000')==('127.0.0.1',49000)
+    assert valid_target('192.168.1.22',49000)==('192.168.1.22',49000)
+    assert valid_target('8.8.8.8',49000) is None
+    assert valid_target('127.0.0.1',0) is None
+    assert valid_target('not-an-ip',49000) is None
+    # Save/read migration: no loss of existing geometry/night settings.
+    with tempfile.TemporaryDirectory() as folder:
+        path=Path(folder)/'settings.json'
+        save_geometry(path,'1200x230+0+0',True,pref,('192.168.1.22',49000))
+        data=read_json_object(path)
+        assert data['night_mode'] and clean_preferences(data['adaptive_profiles'])==pref
+        assert valid_target(**data['udp_target'])==('192.168.1.22',49000)
+    print('PASS: adaptive AP types, manual/custom policy, per-variant preferences, single-axis guards and LAN settings',flush=True)
+
 def fma_self_test():
+    adaptive_self_test()
     """Deterministic mode/readback tests; simulation data only, no socket or GUI."""
     base=dict(source=0,ap_side=0,source_copilot=1,nav1_freq=11030,
               nav2_freq=11390,nav1_horizontal=1,nav2_horizontal=1,
@@ -1674,7 +1999,7 @@ def native_smoke_test(folder):
         values.update(source=0,nav1_obs=359,nav2_obs=123,gps_course=220,
                       gps_sequencing=0,gps_wpt_valid=1,qnh=29.92,
                       ap_side=0,nav1_freq=11030,nav1_horizontal=1,gs1_flag=0,
-                      servos=1,fd=1,heading=2,alt=2,ap_bits=2|16384)
+                      servos=1,fd=1,heading=2,alt=2,ap_bits=2|16384,ap_type=2,single_axis=0)
         def feed():
             previous=panel.received.get('source',float('-inf'))
             server.sendto(b'RREF\0'+b''.join(struct.pack('<if',i,float(values[k])) for i,k in IDS.items()),
@@ -1708,6 +2033,41 @@ def native_smoke_test(folder):
         feed()
         if not panel.ready: raise RuntimeError('Native UDP mock did not connect')
         fma_value('lat','HDG'); fma_value('vert','ALT')
+        if panel.active_profile['active']!='MODERN GA': raise RuntimeError('GFC AUTO recognition failed')
+        drain()
+        # Open the actual profile selector and apply a manual choice.
+        click(('profile',None))
+        if panel.settings_window is None or not panel.settings_window.winfo_exists():
+            raise RuntimeError('Profile settings did not open')
+        def widgets(w):
+            for child in w.winfo_children():
+                yield child
+                yield from widgets(child)
+        next(w for w in widgets(panel.settings_window) if isinstance(w,tk.Radiobutton) and w.cget('text')=='CLASSIC GA').invoke()
+        next(w for w in widgets(panel.settings_window) if isinstance(w,tk.Button) and w.cget('text')=='Apply').invoke()
+        panel.root.update()
+        if panel.active_profile['choice']!='CLASSIC GA' or panel.settings_window is not None:
+            raise RuntimeError('Manual profile selection failed')
+        no_writes()
+        # Switching native AP type must not inherit the previous variant's override.
+        values.update(ap_type=5,single_axis=1,alt=0,ap_bits=2)
+        feed()
+        if panel.active_profile['active']!='CLASSIC GA' or panel.active_profile['choice']!='AUTO':
+            raise RuntimeError('Native variant detection failed')
+        click(('key','ALT'));click(('key','IAS'))
+        if panel.enqueue(('cmd','vertical_speed_pre_sel')) or panel.enqueue(('cmd','altitude_up')):
+            raise RuntimeError('Single-axis command safety guard failed')
+        no_writes()
+        identity=panel.active_profile['identity']
+        if not panel.set_profile_choice(identity,'TRANSPORT'): raise RuntimeError('Manual single-axis profile failed')
+        if panel.enqueue(('cmd','altitude_hold')): raise RuntimeError('Manual profile bypassed native single-axis guard')
+        no_writes()
+        values.update(ap_type=2,single_axis=0,alt=2,ap_bits=2|16384)
+        feed()
+        if panel.active_profile['choice']!='CLASSIC GA': raise RuntimeError('Saved manual preference not restored')
+        if not panel.set_profile_choice(panel.active_profile['identity'],'AUTO'): raise RuntimeError('AUTO reset failed')
+        if panel.active_profile['active']!='MODERN GA': raise RuntimeError('AUTO profile not restored')
+        no_writes()
         drain()
         click(('key','APPR'))
         if command_packet('approach') not in drain(): raise RuntimeError('Native APPR command failed')
@@ -1766,7 +2126,14 @@ def native_smoke_test(folder):
         panel.root.update()
         if panel.night_mode==initial or any(packet.startswith((b'CMND',b'DREF')) for packet in drain()):
             raise RuntimeError('NL lighting toggle failed or sent simulator command')
-        logger.info('PASS: bundled native window, AppKit properties, FMA ILS sequence and signal loss, native NAV/APPR/CDI interlock, NL lighting toggle and WAV; accessory=%s',panel.mac_accessory)
+        # Switching simulator endpoints invalidates the old state before any command.
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as peer:
+            peer.bind(('127.0.0.1',0))
+            old_socket=panel.sock
+            panel.change_target(peer.getsockname())
+            if old_socket.fileno()!=-1 or panel.ready or panel.target!=peer.getsockname() or panel.enqueue(('cmd','NAV')):
+                raise RuntimeError('UDP endpoint switch failed or allowed stale commands')
+        logger.info('PASS: bundled native window, AppKit, adaptive profiles, UDP endpoint switch, FMA ILS and signal loss, native NAV/APPR/CDI interlock, NL lighting and WAV; accessory=%s',panel.mac_accessory)
         (Path(folder)/'smoke-passed').write_text('OK',encoding='utf-8')
     except Exception:
         logger.exception('Native smoke check failed')

@@ -1,6 +1,14 @@
-# Universal GA Autopilot v2.9.6 — private release project
+# Universal GA Autopilot v3.0.0 — private release project
 
-A standalone desktop autopilot panel for X-Plane 12, using the native localhost UDP interface on port 49000. No FlyWithLua or telemetry bridge is required.
+A standalone desktop autopilot panel for X-Plane 12, using native UDP (localhost port 49000 by default; configurable for a trusted local network). No FlyWithLua or telemetry bridge is required.
+
+## V3.0.0 — Adaptive Autopilot Architecture
+
+- AUTO reads the configured Plane Maker autopilot type and single-axis flag using native UDP. The detected type selects a Classic GA, Modern GA, Transport or conservative Generic control policy; no aircraft files are modified.
+- Click the profile indicator at the top left to open Profile & UDP settings. Choose AUTO, CLASSIC GA, MODERN GA, TRANSPORT or CUSTOM. Manual choices are remembered by ICAO, native AP type and optionally the first 48 bytes of the aircraft UI name when the simulator supplies them. CUSTOM enables an explicit selection of existing controls. AUTO restores recognition. If two variants supply indistinguishable identity telemetry, they share a preference.
+- Disabled keys are dimmed and their commands blocked at dispatch; actual native armed/active annunciation remains visible. Native single-axis identification always inhibits vertical mode and dial commands. Generic AUTO is conservative; the pilot may manually select a layout for a verified custom add-on. Manual layouts are preferences, not proof of aircraft-specific command support.
+- Set the simulator's trusted local IPv4 address and UDP port in the same dialog. Default localhost:49000. Remote mode uses a new local socket, discards old telemetry and accepts packets only from the configured host. Native UDP is unauthenticated; do not expose the port to the internet. Close/Apply saves the existing window and preferences without requiring any extra files from the user.
+- The v2.9.6 monitoring and native ILS capture logic are unchanged. FLC/FLCH expansion, autothrottle, VNAV, optional Lua and web clients remain later Series 3 milestones.
 
 ## V2.9.6 — Stability and approach monitoring
 
@@ -44,9 +52,9 @@ Go to **Actions → Build Universal GA Autopilot → Run workflow**. Select all 
 
 | Platform | Release file |
 |---|---|
-| Windows x64 | `Universal_GA_Autopilot_v2.9.6_Windows_x64.exe` |
-| Apple Silicon Mac | `Universal_GA_Autopilot_v2.9.6_AppleSilicon.dmg` |
-| Linux x64 | `Universal_GA_Autopilot_v2.9.6_Linux_x64.tar.gz` |
+| Windows x64 | `Universal_GA_Autopilot_v3.0.0_Windows_x64.exe` |
+| Apple Silicon Mac | `Universal_GA_Autopilot_v3.0.0_AppleSilicon.dmg` |
+| Linux x64 | `Universal_GA_Autopilot_v3.0.0_Linux_x64.tar.gz` |
 
 Users need only the corresponding native download. On macOS, open the DMG and drag the app to Applications. On Linux, extract the tar.gz and run the native executable; a graphical desktop and a compatible glibc-based system (Ubuntu 22.04 or newer baseline) are required. No Python installation or X-Plane file modifications are necessary. For affected users, remove only the old TelemetryBridge_AutoGate_v05.lua from FlyWithLua's active Scripts directory before restarting X-Plane.
 
