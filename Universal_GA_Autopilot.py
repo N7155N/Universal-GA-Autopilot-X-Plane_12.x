@@ -1,4 +1,4 @@
-"""Universal GA autopilot panel V3.1.3 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
+"""Universal GA autopilot panel V3.1.4 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
 import tkinter as tk
 from tkinter import font as tkfont
 import math
@@ -119,10 +119,17 @@ def native_type(v):
 
 def profile_identity(v):
     icao=aircraft_icao(v)
-    if not icao: return None
+    name=aircraft_name(v)
+    if not icao and not name: return None
     t=native_type(v)
     # Distinguish known avionics variants even when ICAO codes match.
-    return json.dumps([icao,t,aircraft_name(v)],ensure_ascii=True,separators=(',',':'))
+    return json.dumps([icao,t,name],ensure_ascii=True,separators=(',',':'))
+
+def anonymous_signature(v):
+    return (native_type(v),v.get('single_axis'),v.get('ap_override'))
+
+def aircraft_label(v):
+    return aircraft_icao(v) or aircraft_name(v) or 'Unidentified aircraft'
 
 def clean_preferences(raw):
     out={}
@@ -141,13 +148,13 @@ def clean_preferences(raw):
 def custom_keys(keys):
     return CORE_KEYS|(set(keys)&ALL_KEYS)
 
-def resolve_profile(v,prefs):
+def resolve_profile(v,prefs,connected=False,temporary=None):
     identity=profile_identity(v)
     t=native_type(v)
     icao=aircraft_icao(v)
     single=v.get('single_axis')==1 or t==5
     pitch_capable=(v.get('single_axis')==0 or t in (1,2,3,4,6,7,8,9)) and not single
-    entry=prefs.get(identity,{}) if identity else {}
+    entry=prefs.get(identity,{}) if identity else (temporary or {} if connected else {})
     choice=entry.get('choice','AUTO')
     choice=LEGACY_PROFILES.get(choice,choice) if isinstance(choice,str) else 'AUTO'
     if choice not in PROFILE_NAMES: choice='AUTO'
@@ -185,7 +192,10 @@ def resolve_profile(v,prefs):
             if v.get('fms_vnav') in (0,1): keys.add('VNAV')
     if choice=='CUSTOM': keys&=requested|CORE_KEYS|({'VNV','VNAV'} if requested&{'VNV','VNAV'} else set())
     if single or not pitch_capable: keys-=VERT_KEYS|THRUST_KEYS
-    if not identity: keys.clear()
+    if not identity and connected:
+        # No persistent identity: allow only conservative native GA controls.
+        keys &= LATERAL_KEYS|CORE_VERT
+    if not identity and not connected: keys.clear()
     dials={'HDG','CRS','qnh'}
     if pitch_capable: dials|={'ALT','VS'}
     # Native units; when Mach selected, require valid Mach target readback.
@@ -195,7 +205,7 @@ def resolve_profile(v,prefs):
     if keys&({'IAS','A/T SPD'}) and (v.get('mach_mode')==0 or
             (mach_capable and v.get('mach_mode')==1 and 0<v.get('speed_target',0)<2)):
         dials.add('IAS')
-    if not identity: dials.clear(); mach_capable=False
+    if not identity and not connected: dials.clear(); mach_capable=False
     return dict(identity=identity,native=t,model=AP_MODELS.get(t,'UNKNOWN AP'),choice=choice,
                 active=active,single=single,keys=frozenset(keys),dials=frozenset(dials),mach=mach_capable,
                 addon=v.get('ap_override')==1,name=aircraft_name(v),requested_keys=frozenset(requested))
@@ -252,7 +262,7 @@ REFS.pop('aircraft'); REFS.pop('bank_values')
 REFS.update({f'icao{i}':f'sim/aircraft/view/acf_ICAO[{i}]' for i in range(4)})
 REFS.update({f'bank{i}':AP+f'bank_angles_values[{i}]' for i in range(6)})
 IDS = dict(enumerate(REFS, 1))
-REQUIRED = set(REFS) - {f'bank{i}' for i in range(6)}
+REQUIRED = set(REFS) - {f'bank{i}' for i in range(6)} - {f'icao{i}' for i in range(4)}
 
 OPTIONAL = {'gs':AP+'glideslope_status', 'servos':AP+'servos_on',
  'ap_bits':'sim/cockpit/autopilot/autopilot_state',
@@ -1377,7 +1387,7 @@ class Panel:
     def __init__(self):
         self.root=tk.Tk()
         self.root.withdraw()
-        self.root.title('Universal GA Autopilot • V3.1.3 UDP')
+        self.root.title('Universal GA Autopilot • V3.1.4 UDP')
         self.root.configure(bg='#141516')
         self.closing=False
         self.last_error_log=-10.
@@ -1394,6 +1404,7 @@ class Panel:
         settings=read_json_object(CONFIG)
         self.night_mode=settings.get('night_mode') is True
         self.preferences=clean_preferences(settings.get('adaptive_profiles'))
+        self.temporary_profile=None
         stored=settings.get('udp_target')
         self.target=valid_target(stored.get('host'),stored.get('port')) if isinstance(stored,dict) else None
         self.target=self.target or TARGET
@@ -1428,7 +1439,7 @@ class Panel:
             self.apply_mac_window()
             # Reapply when Aqua remaps the window, without grabbing focus.
             self.root.bind('<Map>',self.mac_mapped,add='+')
-        logger.info('v3.1.3 started: platform=%s, Tk=%s, native_mac=%s',
+        logger.info('v3.1.4 started: platform=%s, Tk=%s, native_mac=%s',
                     sys.platform,self.root.tk.call('info','patchlevel'),self.mac_native)
         self.poll()
     def new_socket(self,target):
@@ -1459,12 +1470,24 @@ class Panel:
     def fresh_values(self,now=None):
         if now is None: now=time.monotonic()
         return {k:v for k,v in self.values.items() if now-self.received.get(k,float('-inf'))<FRESH_SECONDS}
+    def current_policy(self,v):
+        identity=profile_identity(v)
+        if identity or (self.temporary_profile and self.temporary_profile[0]!=anonymous_signature(v)):
+            self.temporary_profile=None
+        temporary=self.temporary_profile[1] if self.temporary_profile else None
+        return resolve_profile(v,self.preferences,connected=True,temporary=temporary)
     def set_profile_choice(self,identity,choice,keys=()):
-        if not self.ready or not self.telemetry_fresh() or not identity or identity!=profile_identity(self.fresh_values()) or choice not in PROFILE_NAMES:
+        if not self.commands_allowed() or choice not in PROFILE_NAMES:
             return False
-        if choice=='AUTO': self.preferences.pop(identity,None)
-        else: self.preferences[identity]={'choice':choice,'keys':sorted(set(keys)&ALL_KEYS)}
-        self.active_profile=resolve_profile(self.fresh_values(),self.preferences)
+        v=self.fresh_values()
+        if identity!=profile_identity(v): return False
+        entry={'choice':choice,'keys':sorted(set(keys)&ALL_KEYS)}
+        if identity:
+            if choice=='AUTO': self.preferences.pop(identity,None)
+            else: self.preferences[identity]=entry
+        else:
+            self.temporary_profile=None if choice=='AUTO' else (anonymous_signature(v),entry)
+        self.active_profile=self.current_policy(v)
         self.face.press=None
         self.last_render=0.
         self.face.update_face()
@@ -1475,7 +1498,9 @@ class Panel:
         if self.settings_window is not None and self.settings_window.winfo_exists():
             self.settings_window.lift();return
         p=self.active_profile
-        identity=p['identity'] if self.ready else None
+        connected=self.ready and self.telemetry_fresh()
+        identity=p['identity'] if connected else None
+        signature=anonymous_signature(self.fresh_values()) if connected else None
         win=tk.Toplevel(self.root)
         self.settings_window=win
         win.title('Universal GA • Profile & UDP')
@@ -1490,27 +1515,28 @@ class Panel:
         def label(text,colour=fg,**kw):
             return tk.Label(body,text=text,bg=bg,fg=colour,anchor='w',justify='left',**kw)
         label('AUTOPILOT PROFILE',font=(self.ui_family,13,'bold')).pack(fill='x')
-        aircraft=aircraft_icao(self.face.values) if self.ready else 'Not connected'
+        aircraft=aircraft_label(self.face.values) if connected else 'Not connected'
         label(f"{aircraft}  |  Native: {p['model']}",'#85d4a9').pack(fill='x',pady=(4,0))
-        if p['name']: label(p['name'],muted,wraplength=385).pack(fill='x')
+        if p['name'] and p['name']!=aircraft: label(p['name'],muted,wraplength=385).pack(fill='x')
         if p['single']: label('Single-axis AP: vertical commands are blocked.','#ffc66d').pack(fill='x')
         if p['addon']: label('Custom AP override: native capability may differ.','#ffc66d').pack(fill='x')
         if p['active']=='AIRLINER': label('Native equivalents only. Custom FMGS/FMS requires an aircraft adapter.',muted,wraplength=385).pack(fill='x')
-        if not identity: label('Connect to an aircraft to save its profile.',muted).pack(fill='x')
+        if not connected: label('Connect to the simulator to select a profile.',muted).pack(fill='x')
+        elif not identity: label('Unidentified aircraft: session-only profile, basic native modes.',muted,wraplength=385).pack(fill='x')
         choice=tk.StringVar(win,value=p['choice'])
         options=tk.Frame(body,bg=bg);options.pack(fill='x',pady=(6,0))
         custom=tk.Frame(body,bg='#171b1d',padx=7,pady=6)
         variables={k:tk.BooleanVar(win,value=k in (p['keys']|CORE_KEYS)) for k in ALL_KEYS}
         error=tk.StringVar(win,value='')
         def refresh():
-            if choice.get()=='CUSTOM' and identity:
+            if choice.get()=='CUSTOM' and connected:
                 if not custom.winfo_ismapped(): custom.pack(fill='x',before=network,pady=(5,0))
             else: custom.pack_forget()
         for name in PROFILE_NAMES:
             title='AUTO — native recognition' if name=='AUTO' else name
             tk.Radiobutton(options,text=title,variable=choice,value=name,command=refresh,
                            bg=bg,fg=fg,activebackground=bg,activeforeground=fg,selectcolor='#131719',
-                           state='normal' if identity else 'disabled',anchor='w').pack(fill='x')
+                           state='normal' if connected else 'disabled',anchor='w').pack(fill='x')
         for i,key in enumerate(key_layout(p)):
             state='disabled' if key in CORE_KEYS or (p['single'] and key in VERT_KEYS) else 'normal'
             tk.Checkbutton(custom,text=display_label(p,key),variable=variables[key],bg='#171b1d',fg=fg,
@@ -1532,10 +1558,11 @@ class Panel:
             dest=valid_target(host.get(),port.get())
             if dest is None:
                 error.set('Enter a trusted local IPv4 address and valid port.');return
-            if identity and identity!=profile_identity(self.fresh_values()):
+            current=self.fresh_values()
+            if connected and (not self.telemetry_fresh() or identity!=profile_identity(current) or signature!=anonymous_signature(current)):
                 error.set('Aircraft changed or telemetry expired. Reopen settings.');return
             try:
-                if identity and not self.set_profile_choice(identity,choice.get(),[k for k,x in variables.items() if x.get()]):
+                if connected and not self.set_profile_choice(identity,choice.get(),[k for k,x in variables.items() if x.get()]):
                     error.set('Profile not saved: aircraft unavailable.');return
                 self.change_target(dest)
                 self.persist()
@@ -1607,6 +1634,7 @@ class Panel:
             return False
         if not self.telemetry_fresh():
             self.allowed=self.ready=False
+            self.temporary_profile=None
             self.baro_pending=None
             self.source_pending=None
             self.source_failed=None
@@ -1620,6 +1648,7 @@ class Panel:
             self.last_error_log=now
     def invalidate(self,message):
         self.ready=self.allowed=False
+        self.temporary_profile=None
         self.received.clear()
         self.values.clear()
         self.baro_pending=None
@@ -1697,7 +1726,7 @@ class Panel:
     def enqueue(self,item):
         if item[0] != 'cmd' or item[1] not in ALLOWED_COMMANDS: return False
         if self.commands_allowed():
-            policy=resolve_profile(self.fresh_values(),self.preferences)
+            policy=self.current_policy(self.fresh_values())
             # Validate against fresh telemetry again, not just rendered state.
             if item[1] in KEY_BY_COMMAND and KEY_BY_COMMAND[item[1]] not in policy['keys']: return False
             if item[1] in DIAL_BY_COMMAND and DIAL_BY_COMMAND[item[1]] not in policy['dials']: return False
@@ -1761,7 +1790,7 @@ class Panel:
 
     def nudge(self,k,steps,coarse):
         if not self.commands_allowed(): return
-        if k not in resolve_profile(self.fresh_values(),self.preferences)['dials']: return
+        if k not in self.current_policy(self.fresh_values())['dials']: return
         if k=='CRS':
             self.nudge_course(steps,coarse)
             return
@@ -1808,10 +1837,10 @@ class Panel:
                 for idx,key in IDS.items():
                     self.sock.sendto(subscription(idx,1 if key.startswith('ui_name') else 2 if key.startswith('icao') or key.startswith('bank') or key in ('ap_type','single_axis') else 10),self.target)
                 self.last_sub=now
-            icao=aircraft_icao(self.values)
-            self.allowed=fresh and bool(icao)
+            self.allowed=fresh
             self.ready=self.allowed
             if not self.ready:
+                self.temporary_profile=None
                 self.baro_pending=None
                 self.source_pending=None
                 self.source_failed=None
@@ -1823,7 +1852,7 @@ class Panel:
             if now-self.last_render>=.1:
                 v={k:val for k,val in self.values.items() if now-self.received.get(k,float('-inf'))<FRESH_SECONDS}
                 v['bank_values']=[v.get(f'bank{i}',0) for i in range(6)]
-                msg=f'{icao} • UDP connected' if self.allowed else ('Waiting for aircraft identification…' if fresh else 'Waiting for UDP telemetry…')
+                msg=f'{aircraft_label(v)} • UDP connected' if self.allowed else 'Waiting for UDP telemetry…'
                 self.render((self.allowed,msg,v)); self.last_render=now
             self.check_screen_change(now)
         except Exception:
@@ -1840,7 +1869,7 @@ class Panel:
             self.face.status=msg
             self.face.values=v
             icao=aircraft_icao(v)
-            current=resolve_profile(v if self.ready else {},self.preferences)
+            current=self.current_policy(v) if self.ready else resolve_profile({},self.preferences)
             if current!=self.active_profile:
                 if current['identity']!=self.active_profile['identity']: self.speed_pending=None
                 self.active_profile=current
@@ -1938,6 +1967,19 @@ def adaptive_self_test():
     ambiguous=plane('BE58',0);ambiguous.pop('single_axis')
     assert 'ALT' not in resolve_profile(ambiguous,{})['dials']
     assert resolve_profile({}, {})['keys']==set()
+    unknown=plane('',0)
+    assert profile_identity(unknown) is None
+    assert not any(k.startswith('icao') for k in REQUIRED)
+    assert not resolve_profile(unknown,{})['keys']
+    assert {'AP ENG','HDG','ALT','VS','ALT SEL'}<=resolve_profile(unknown,{},connected=True)['keys']
+    assert not resolve_profile(dict(unknown,single_axis=1),{},connected=True)['keys']&VERT_KEYS
+    assert not resolve_profile(plane('',1),{},connected=True)['keys']&ADVANCED_KEYS
+    named=dict(unknown,**{f'ui_name{i}':ord(c) for i,c in enumerate('Dornier DO27\0')})
+    assert aircraft_name(named)=='Dornier DO27' and profile_identity(named)
+    assert profile_identity(named)!=profile_identity(unknown)
+    assert resolve_profile(named,{profile_identity(named):{'choice':'CLASSIC GA'}})['choice']=='CLASSIC GA'
+    assert resolve_profile(unknown,{},connected=True,temporary={'choice':'CLASSIC GA'})['choice']=='CLASSIC GA'
+    assert resolve_profile(unknown,{},connected=True,temporary={'choice':'AIRLINER'})['keys']<=LATERAL_KEYS|CORE_VERT
     assert clean_preferences({'old':{'choice':'BOEING','keys':['HDG']}})['old']['choice']=='AIRLINER'
     assert clean_preferences({'old':{'choice':'BARON','keys':[]}})['old']['choice']=='CLASSIC GA'
     assert clean_preferences({'old':{'choice':'DIAMOND','keys':[]}})['old']['choice']=='MODERN GA'
@@ -2151,6 +2193,34 @@ def native_smoke_test(folder):
         if panel.active_profile['choice']!='CLASSIC GA' or panel.settings_window is not None:
             raise RuntimeError('Manual profile selection failed')
         no_writes()
+        # Missing ICAO is not a lost UDP link; anonymous override is session-only.
+        saved_icao={f'icao{i}':values[f'icao{i}'] for i in range(4)}
+        values.update({k:0 for k in saved_icao})
+        values.update(ap_type=0,single_axis=0)
+        feed();drain()
+        if not panel.ready or panel.active_profile['identity'] is not None:
+            raise RuntimeError('Missing ICAO incorrectly locks fresh UDP')
+        click(('profile',None))
+        next(w for w in widgets(panel.settings_window) if isinstance(w,tk.Radiobutton) and w.cget('text')=='CLASSIC GA').invoke()
+        next(w for w in widgets(panel.settings_window) if isinstance(w,tk.Button) and w.cget('text')=='Apply').invoke()
+        panel.root.update()
+        if panel.active_profile['choice']!='CLASSIC GA' or panel.temporary_profile is None:
+            raise RuntimeError('Anonymous manual selection failed')
+        no_writes()
+        click(('key','AP ENG'))
+        if command_packet('servos_toggle') not in drain(): raise RuntimeError('Anonymous AP command blocked')
+        click(('key','ALT SEL'))
+        if command_packet('altitude_arm') not in drain(): raise RuntimeError('Anonymous CAPT ALT blocked')
+        values.update({f'ui_name{i}':ord(c) for i,c in enumerate('Dornier DO27\0')})
+        feed();drain()
+        if not panel.active_profile['identity'] or panel.temporary_profile is not None:
+            raise RuntimeError('Aircraft name fallback not recognized or anonymous choice leaked')
+        if not panel.set_profile_choice(panel.active_profile['identity'],'CLASSIC GA'):
+            raise RuntimeError('Named, no-ICAO profile could not be saved')
+        no_writes()
+        values.update({f'ui_name{i}':0 for i in range(NAME_BYTES)})
+        values.update(saved_icao,ap_type=2,single_axis=0)
+        feed();drain()
         # Switching native AP type must not inherit the previous variant's override.
         values.update(ap_type=5,single_axis=1,alt=0,ap_bits=2)
         feed()
@@ -2361,3 +2431,4 @@ if __name__=='__main__':
         except Exception:
             logger.exception('Fatal application startup/runtime error')
             raise
+
