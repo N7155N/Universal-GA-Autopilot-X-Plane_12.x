@@ -2284,8 +2284,17 @@ def native_smoke_test(folder):
         panel.nudge('IAS',1,False);no_writes()
         values.update(mach_mode=1,speed_target=.55);feed();drain()
         if panel.face.canvas.itemcget(panel.face.texts['sel:IAS'][0],'text')!='M0.55': raise RuntimeError('Mach target readback missing')
+        if panel.speed_pending or 'IAS' not in resolve_profile(panel.fresh_values(),panel.preferences)['dials']:
+            raise RuntimeError('Native Mach acknowledgement not ready for adjustment')
         panel.nudge('IAS',1,False)
-        if command_packet('airspeed_up') not in drain(): raise RuntimeError('Native Mach increment missing')
+        # UDP can be delivered just after sendto returns on macOS; wait for
+        # receipt without resending the command or bypassing dispatch guards.
+        packets=[]
+        deadline=time.monotonic()+.4
+        while time.monotonic()<deadline and command_packet('airspeed_up') not in packets:
+            packets.extend(drain())
+            if command_packet('airspeed_up') not in packets: time.sleep(.01)
+        if command_packet('airspeed_up') not in packets: raise RuntimeError('Native Mach increment missing')
         values.update(toga_lat=0,toga_vert=0,mach_mode=0,speed_target=120)
         feed();drain()
         # Regression: generic/Baron ALT hold without ALT SEL used to lock
