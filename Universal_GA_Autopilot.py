@@ -1,4 +1,4 @@
-"""Universal GA autopilot panel V3.1.0 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
+"""Universal GA autopilot panel V3.1.1 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
 import tkinter as tk
 from tkinter import font as tkfont
 import math
@@ -234,9 +234,12 @@ def resolve_profile(v,prefs):
     keys.add('AP ENG') # always preserve deliberate AP disconnect access
     if single: keys-=VERT_KEYS|THRUST_KEYS
     if not identity: keys.clear()
-    # ALT selection is only writable if altitude preselection was enabled.
+    # Selection and capture are distinct native functions. An available ALT
+    # hold mode must not lock the encoder merely because ALT SEL is absent.
+    # Requests adjust the native altitude dial; they never arm altitude capture.
     dials={'HDG','CRS','qnh'}
-    if 'ALT SEL' in keys: dials.add('ALT')
+    pitch_capable=v.get('single_axis')==0 or t in (1,2,3,4,6,7,8,9)
+    if pitch_capable and not single and keys&{'ALT','ALT SEL'}: dials.add('ALT')
     if 'VS' in keys: dials.add('VS')
     if ('IAS' in keys or 'CLIMB' in keys or 'A/T SPD' in keys) and v.get('mach_mode')!=1 and (t!=1 or v.get('mach_mode')==0): dials.add('IAS')
     if not identity: dials.clear()
@@ -1412,7 +1415,7 @@ class Panel:
     def __init__(self):
         self.root=tk.Tk()
         self.root.withdraw()
-        self.root.title('Universal GA Autopilot • V3.1.0 UDP')
+        self.root.title('Universal GA Autopilot • V3.1.1 UDP')
         self.root.configure(bg='#141516')
         self.closing=False
         self.last_error_log=-10.
@@ -1462,7 +1465,7 @@ class Panel:
             self.apply_mac_window()
             # Reapply when Aqua remaps the window, without grabbing focus.
             self.root.bind('<Map>',self.mac_mapped,add='+')
-        logger.info('v3.1.0 started: platform=%s, Tk=%s, native_mac=%s',
+        logger.info('v3.1.1 started: platform=%s, Tk=%s, native_mac=%s',
                     sys.platform,self.root.tk.call('info','patchlevel'),self.mac_native)
         self.poll()
     def new_socket(self,target):
@@ -1953,7 +1956,18 @@ def adaptive_self_test():
         assert not (r['keys']&VERT_KEYS) and not (r['dials']&DIAL_VERTICAL)
         assert 'AP ENG' in r['keys']
     assert 'ALT SEL' not in resolve_profile(plane('C172',3),{})['keys']
+    assert 'ALT' in resolve_profile(plane('C172',3),{})['dials']
     assert 'ALT SEL' in resolve_profile(plane('C172',4),{})['keys']
+    for code,t in [('BE58',0),('BE58',8),('P28A',0),('C172',6)]:
+        v=plane(code,t)
+        policy=resolve_profile(v,{})
+        assert 'ALT' in policy['dials'] and 'ALT SEL' not in policy['keys']
+        assert 'ALT' not in resolve_profile(dict(v,single_axis=1),{})['dials']
+        assert 'ALT' not in resolve_profile(v,{profile_identity(v):{'choice':'CUSTOM','keys':['HDG','VS']}})['dials']
+    ambiguous=plane('BE58',0)
+    ambiguous.pop('single_axis')
+    assert 'ALT' not in resolve_profile(ambiguous,{})['dials']
+    assert 'ALT' in resolve_profile(dict(plane('BE58',0),ap_override=1),{})['dials']
     unknown=plane('P28A',0)
     assert resolve_profile(unknown,{})['active']=='GENERIC'
     assert resolve_profile(dict(a,ap_override=1),{})['active']=='GENERIC'
@@ -2303,6 +2317,32 @@ def native_smoke_test(folder):
         click(('key','VNV'))
         if command_packet('vnav') not in drain(): raise RuntimeError('Native GA VNV request failed')
         if panel.enqueue(('cmd','autothrottle_on')): raise RuntimeError('GA autothrottle guard failed')
+        # Regression: generic/Baron ALT hold without ALT SEL used to lock
+        # the encoder. Actual GUI click and coarse wheel dispatch only native
+        # altitude increment/decrement, never altitude capture or dataref writes.
+        values.update({f'icao{i}':ord(c) for i,c in enumerate('BE58')})
+        values.update(ap_type=0,single_axis=0,ap_override=0,ALT=370,actual_alt=372,alt=0,ap_bits=128|4)
+        feed();drain()
+        if 'ALT' not in panel.active_profile['dials'] or 'ALT SEL' in panel.active_profile['keys']:
+            raise RuntimeError('Baron altitude encoder locked or preselection incorrectly enabled')
+        click(('knob','ALT'))
+        packets=[p for p in drain() if p.startswith((b'CMND',b'DREF'))]
+        if packets!=[command_packet('altitude_up')]:
+            raise RuntimeError('Baron altitude encoder did not send exactly one native altitude increment')
+        if panel.face.canvas.itemcget(panel.face.texts['sel:ALT'][0],'text')!='370':
+            raise RuntimeError('Altitude readout changed before simulator acknowledgement')
+        # Simulator-authoritative readback, not optimistic local update.
+        values['ALT']=470;feed();drain()
+        if panel.face.canvas.itemcget(panel.face.texts['sel:ALT'][0],'text')!='470':
+            raise RuntimeError('Altitude readback did not update')
+        panel.nudge('ALT',-1,True)
+        packets=[p for p in drain() if p.startswith((b'CMND',b'DREF'))]
+        if packets!=[command_packet('altitude_down')]*10:
+            raise RuntimeError('Coarse altitude encoder sent incorrect native commands')
+        values['single_axis']=1;feed();drain()
+        click(('knob','ALT'));no_writes()
+        if panel.enqueue(('cmd','altitude_up')):
+            raise RuntimeError('Confirmed single-axis AP allowed altitude change')
         # Switching simulator endpoints invalidates the old state before any command.
         with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as peer:
             peer.bind(('127.0.0.1',0))

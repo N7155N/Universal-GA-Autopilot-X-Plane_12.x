@@ -1,6 +1,11 @@
-# Universal GA Autopilot v3.1.0 — private release project
+# Universal GA Autopilot v3.1.1 — private release project
 
 A standalone desktop autopilot panel for X-Plane 12, using native UDP (localhost port 49000 by default; configurable for a trusted local network). No FlyWithLua or telemetry bridge is required.
+
+## V3.1.1 — Altitude encoder hotfix
+
+- Restores ALT encoder for confirmed pitch-capable AP profiles with ALT hold even without ALT SEL, including generic and classic Baron configurations.
+- The encoder sends native altitude up/down commands; selected altitude updates only from simulator readback. ALT SEL availability, native capture behavior and single-axis safeguards remain unchanged. Setting the native target does not install altitude preselection; aircraft capability determines response.
 
 ## V3.1.0 — Aircraft-family control layouts
 
@@ -64,9 +69,9 @@ Go to **Actions → Build Universal GA Autopilot → Run workflow**. Select all 
 
 | Platform | Release file |
 |---|---|
-| Windows x64 | `Universal_GA_Autopilot_v3.1.0_Windows_x64.exe` |
-| Apple Silicon Mac | `Universal_GA_Autopilot_v3.1.0_AppleSilicon.dmg` |
-| Linux x64 | `Universal_GA_Autopilot_v3.1.0_Linux_x64.tar.gz` |
+| Windows x64 | `Universal_GA_Autopilot_v3.1.1_Windows_x64.exe` |
+| Apple Silicon Mac | `Universal_GA_Autopilot_v3.1.1_AppleSilicon.dmg` |
+| Linux x64 | `Universal_GA_Autopilot_v3.1.1_Linux_x64.tar.gz` |
 
 Users need only the corresponding native download. On macOS, open the DMG and drag the app to Applications. On Linux, extract the tar.gz and run the native executable; a graphical desktop and a compatible glibc-based system (Ubuntu 22.04 or newer baseline) are required. No Python installation or X-Plane file modifications are necessary. For affected users, remove only the old TelemetryBridge_AutoGate_v05.lua from FlyWithLua's active Scripts directory before restarting X-Plane.
 
