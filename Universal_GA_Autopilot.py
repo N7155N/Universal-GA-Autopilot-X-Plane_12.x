@@ -1,4 +1,4 @@
-"""Universal GA autopilot panel V3.1.1 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
+"""Universal GA autopilot panel V3.1.2 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
 import tkinter as tk
 from tkinter import font as tkfont
 import math
@@ -56,7 +56,8 @@ LATERAL_KEYS={'FD','AP ENG','HDG','NAV','APPR','B/C'}
 VERT_KEYS={'ALT','ALT SEL','VS','IAS','CLIMB','DSC','▲ UP','▼ DN','VNV','VNAV'}
 THRUST_KEYS={'A/T ARM','A/T SPD','A/T OFF'}
 ADVANCED_KEYS=THRUST_KEYS|{'VNV','VNAV','LNAV'}
-CORE_VERT={'ALT','VS'}
+CORE_VERT={'ALT','VS','ALT SEL'}
+CORE_KEYS=CORE_VERT|{'AP ENG'}
 KEY_COMMANDS={label:command for label,command,_ in BUTTONS}
 DIAL_VERTICAL={'ALT','VS','IAS'}
 DIAL_BY_COMMAND={c+suffix:k for k,c in DIAL_COMMANDS.items() for suffix in ('_up','_down')}
@@ -91,7 +92,7 @@ FAMILY_KEYS={
 LAYOUTS={
  'DIAMOND':('FD','AP ENG',None,'HDG','NAV','APPR','B/C','VNV','ALT','ALT SEL','VS','IAS',None,None,'▲ UP','▼ DN'),
  'SAAB 340':('FD','AP ENG','YAW ENG','HDG','NAV','APPR',None,'CLIMB','ALT','ALT SEL','VS','IAS',None,None,'▲ UP','▼ DN'),
- 'BARON':('FD','AP ENG','YAW ENG','HDG','NAV','APPR','B/C',None,'ALT',None,None,None,None,None,'▲ UP','▼ DN'),
+ 'BARON':('FD','AP ENG','YAW ENG','HDG','NAV','APPR','B/C',None,'ALT','ALT SEL','VS',None,None,None,'▲ UP','▼ DN'),
  'BOEING':('FD','AP ENG','YAW ENG','HDG','LNAV','NAV','APPR','VNAV','ALT','ALT SEL','VS','IAS','A/T ARM','A/T SPD','A/T OFF','½ BANK'),
  'AIRBUS':('FD','AP ENG',None,'HDG','LNAV','NAV','APPR','VNAV','ALT','ALT SEL','VS','IAS','A/T ARM','A/T SPD','A/T OFF',None),
 }
@@ -125,6 +126,7 @@ def key_layout(p):
     return keys
 
 def display_label(p,k):
+    if k=='ALT SEL': return 'CAPT ALT'
     if p['active']=='MODERN GA' and p['native']!=2: return k
     return LABELS.get(p['active'],{}).get(k,k)
 
@@ -183,6 +185,11 @@ def clean_preferences(raw):
         out[key]={'choice':choice,'keys':keys}
     return out
 
+def custom_keys(keys):
+    # Prioritise mandatory controls when migrating older full custom layouts.
+    optional=[k for k,_,_ in BUTTONS if k in keys and k not in CORE_KEYS]
+    return CORE_KEYS|set(optional[:16-len(CORE_KEYS)])
+
 def resolve_profile(v,prefs):
     identity=profile_identity(v)
     t=native_type(v)
@@ -202,7 +209,7 @@ def resolve_profile(v,prefs):
             keys=set(LATERAL_KEYS|(CORE_VERT if v.get('single_axis')==0 else set()))
     elif choice=='CUSTOM':
         active='CUSTOM'
-        keys=set(entry.get('keys',[]))&ALL_KEYS
+        keys=custom_keys(entry.get('keys',[]))
     else:
         active=choice
         keys=set(PROFILE_PRESETS[choice])
@@ -231,14 +238,17 @@ def resolve_profile(v,prefs):
         if thrust_feedback(v)[1]<0: keys-=THRUST_KEYS
         if v.get('fms_vnav') not in (0,1): keys.discard('VNAV')
         if v.get('gpss') not in (0,2): keys.discard('LNAV')
-    keys.add('AP ENG') # always preserve deliberate AP disconnect access
+    # Vertical fundamentals are independent of the aircraft-specific layout.
+    pitch_capable=v.get('single_axis')==0 or t in (1,2,3,4,6,7,8,9)
+    keys.add('AP ENG')
+    if pitch_capable and not single: keys|=CORE_VERT
+    else: keys-=CORE_VERT
     if single: keys-=VERT_KEYS|THRUST_KEYS
     if not identity: keys.clear()
     # Selection and capture are distinct native functions. An available ALT
     # hold mode must not lock the encoder merely because ALT SEL is absent.
     # Requests adjust the native altitude dial; they never arm altitude capture.
     dials={'HDG','CRS','qnh'}
-    pitch_capable=v.get('single_axis')==0 or t in (1,2,3,4,6,7,8,9)
     if pitch_capable and not single and keys&{'ALT','ALT SEL'}: dials.add('ALT')
     if 'VS' in keys: dials.add('VS')
     if ('IAS' in keys or 'CLIMB' in keys or 'A/T SPD' in keys) and v.get('mach_mode')!=1 and (t!=1 or v.get('mach_mode')==0): dials.add('IAS')
@@ -246,7 +256,7 @@ def resolve_profile(v,prefs):
     return dict(identity=identity,native=t,model=AP_MODELS.get(t,'UNKNOWN AP'),choice=choice,
                 active=active,single=single,keys=frozenset(keys),dials=frozenset(dials),
                 addon=v.get('ap_override')==1,name=aircraft_name(v),
-                requested_keys=frozenset((set(entry.get('keys',[]))&ALL_KEYS)|{'AP ENG'}) if choice=='CUSTOM' else frozenset(keys))
+                requested_keys=frozenset(custom_keys(entry.get('keys',[]))) if choice=='CUSTOM' else frozenset(keys))
 
 def valid_target(host,port):
     # Native UDP is unauthenticated. Support trusted local IPv4/LAN only.
@@ -1415,7 +1425,7 @@ class Panel:
     def __init__(self):
         self.root=tk.Tk()
         self.root.withdraw()
-        self.root.title('Universal GA Autopilot • V3.1.1 UDP')
+        self.root.title('Universal GA Autopilot • V3.1.2 UDP')
         self.root.configure(bg='#141516')
         self.closing=False
         self.last_error_log=-10.
@@ -1465,7 +1475,7 @@ class Panel:
             self.apply_mac_window()
             # Reapply when Aqua remaps the window, without grabbing focus.
             self.root.bind('<Map>',self.mac_mapped,add='+')
-        logger.info('v3.1.1 started: platform=%s, Tk=%s, native_mac=%s',
+        logger.info('v3.1.2 started: platform=%s, Tk=%s, native_mac=%s',
                     sys.platform,self.root.tk.call('info','patchlevel'),self.mac_native)
         self.poll()
     def new_socket(self,target):
@@ -1499,7 +1509,7 @@ class Panel:
     def set_profile_choice(self,identity,choice,keys=()):
         if not self.ready or not self.telemetry_fresh() or not identity or identity!=profile_identity(self.fresh_values()) or choice not in PROFILE_NAMES:
             return False
-        if choice=='CUSTOM' and len((set(keys)&ALL_KEYS)|{'AP ENG'})>16: return False
+        if choice=='CUSTOM' and len((set(keys)&ALL_KEYS)|CORE_KEYS)>16: return False
         if choice=='AUTO': self.preferences.pop(identity,None)
         else: self.preferences[identity]={'choice':choice,'keys':sorted(set(keys)&ALL_KEYS)}
         self.active_profile=resolve_profile(self.fresh_values(),self.preferences)
@@ -1538,7 +1548,7 @@ class Panel:
         choice=tk.StringVar(win,value=p['choice'])
         options=tk.Frame(body,bg=bg);options.pack(fill='x',pady=(6,0))
         custom=tk.Frame(body,bg='#171b1d',padx=7,pady=6)
-        variables={k:tk.BooleanVar(win,value=k in p['keys']) for k in ALL_KEYS}
+        variables={k:tk.BooleanVar(win,value=k in (p['keys']|CORE_KEYS)) for k in ALL_KEYS}
         error=tk.StringVar(win,value='')
         def refresh():
             if choice.get()=='CUSTOM' and identity:
@@ -1550,8 +1560,8 @@ class Panel:
                            bg=bg,fg=fg,activebackground=bg,activeforeground=fg,selectcolor='#131719',
                            state='normal' if identity else 'disabled',anchor='w').pack(fill='x')
         for i,(key,_,_) in enumerate(BUTTONS):
-            state='disabled' if key=='AP ENG' or (p['single'] and key in VERT_KEYS) else 'normal'
-            tk.Checkbutton(custom,text=key,variable=variables[key],bg='#171b1d',fg=fg,
+            state='disabled' if key in CORE_KEYS or (p['single'] and key in VERT_KEYS) else 'normal'
+            tk.Checkbutton(custom,text=display_label(p,key) if key=='ALT SEL' else key,variable=variables[key],bg='#171b1d',fg=fg,
                            activebackground='#171b1d',activeforeground=fg,selectcolor='#111415',
                            state=state,anchor='w').grid(row=i//4,column=i%4,sticky='w',padx=2)
         network=tk.Frame(body,bg=bg);network.pack(fill='x',pady=(12,0))
@@ -1570,8 +1580,8 @@ class Panel:
             dest=valid_target(host.get(),port.get())
             if dest is None:
                 error.set('Enter a trusted local IPv4 address and valid port.');return
-            if choice.get()=='CUSTOM' and sum(var.get() for key,var in variables.items() if key!='AP ENG')>15:
-                error.set('Choose at most 15 controls plus AP ENG.');return
+            if choice.get()=='CUSTOM' and sum(var.get() for key,var in variables.items() if key not in CORE_KEYS)>12:
+                error.set('Choose up to 12 optional controls plus AP ENG, ALT, CAPT ALT and VS.');return
             if identity and identity!=profile_identity(self.fresh_values()):
                 error.set('Aircraft changed or telemetry expired. Reopen settings.');return
             try:
@@ -1898,7 +1908,9 @@ class Panel:
                     if n is None: n=-1
                     if state in ('nav','bc') and n==2 and monitor['slots']['lat'][1]!=2: n=-1
                     if state=='approach' and n==2 and monitor['slots']['appr'][1]!=2: n=1
-                if state=='alt_arm':n=1 if v.get('alt')==1 else 0
+                if state=='alt_arm':
+                    confirmed=checked_mode(v,'alt',32,16384,set())
+                    n=1 if confirmed==1 else -1 if confirmed is None else 0
                 if state=='alt':n=2 if n==2 else 0
                 if state=='ap':n=2 if v.get('servos')==1 else 0 if v.get('servos')==0 else -1
                 if state in ('fd','yaw'):n=2 if n else 0
@@ -1955,15 +1967,15 @@ def adaptive_self_test():
         r=resolve_profile(one,{profile_identity(one):{'choice':choice,'keys':list(ALL_KEYS)}})
         assert not (r['keys']&VERT_KEYS) and not (r['dials']&DIAL_VERTICAL)
         assert 'AP ENG' in r['keys']
-    assert 'ALT SEL' not in resolve_profile(plane('C172',3),{})['keys']
+    assert CORE_VERT<=resolve_profile(plane('C172',3),{})['keys']
     assert 'ALT' in resolve_profile(plane('C172',3),{})['dials']
     assert 'ALT SEL' in resolve_profile(plane('C172',4),{})['keys']
     for code,t in [('BE58',0),('BE58',8),('P28A',0),('C172',6)]:
         v=plane(code,t)
         policy=resolve_profile(v,{})
-        assert 'ALT' in policy['dials'] and 'ALT SEL' not in policy['keys']
+        assert {'ALT','VS'}<=policy['dials'] and CORE_VERT<=policy['keys'] and CORE_VERT<=set(key_layout(policy))
         assert 'ALT' not in resolve_profile(dict(v,single_axis=1),{})['dials']
-        assert 'ALT' not in resolve_profile(v,{profile_identity(v):{'choice':'CUSTOM','keys':['HDG','VS']}})['dials']
+        assert {'ALT','VS'}<=resolve_profile(v,{profile_identity(v):{'choice':'CUSTOM','keys':['HDG']}})['dials']
     ambiguous=plane('BE58',0)
     ambiguous.pop('single_axis')
     assert 'ALT' not in resolve_profile(ambiguous,{})['dials']
@@ -1972,8 +1984,8 @@ def adaptive_self_test():
     assert resolve_profile(unknown,{})['active']=='GENERIC'
     assert resolve_profile(dict(a,ap_override=1),{})['active']=='GENERIC'
     custom={profile_identity(a):{'choice':'CUSTOM','keys':['HDG','VS','unrecognized']}}
-    assert resolve_profile(a,custom)['keys']=={'AP ENG','HDG','VS'}
-    assert resolve_profile(a,custom)['dials']=={'HDG','CRS','qnh','VS'}
+    assert resolve_profile(a,custom)['keys']==CORE_KEYS|{'HDG'}
+    assert resolve_profile(a,custom)['dials']=={'HDG','CRS','qnh','VS','ALT'}
     assert resolve_profile({},pref)['keys']==set()
     assert clean_preferences({'bad':{'choice':'CUSTOM','keys':['HDG',None,3,'bad']}})=={'bad':{'choice':'CUSTOM','keys':['HDG']}}
     assert valid_target('127.0.0.1','49000')==('127.0.0.1',49000)
@@ -1996,7 +2008,7 @@ def adaptive_self_test():
     saab=fam('SF34',9)
     assert saab['active']=='SAAB 340' and {'IAS','CLIMB','ALT SEL'}<=saab['keys'] and not (saab['keys']&THRUST_KEYS)
     baron=fam('BE58',8)
-    assert baron['active']=='BARON' and 'IAS' not in baron['keys'] and 'VS' not in baron['keys'] and not (baron['keys']&THRUST_KEYS)
+    assert baron['active']=='BARON' and 'IAS' not in baron['keys'] and CORE_VERT<=baron['keys'] and not (baron['keys']&THRUST_KEYS)
     for code,family in [('B738','BOEING'),('B38M','BOEING'),('A320','AIRBUS'),('A20N','AIRBUS'),('A333','AIRBUS')]:
         r=fam(code,1)
         assert r['active']==family and THRUST_KEYS|{'LNAV','VNAV','IAS'}<=r['keys']
@@ -2010,6 +2022,14 @@ def adaptive_self_test():
     assert thrust_feedback(dict(at_arm=1,at_enabled=3,at_on=1))==('IDLE',2)
     assert thrust_feedback(dict(at_arm=1,at_enabled=1,at_on=0))==('NOT ACTIVE',1)
     assert thrust_feedback({})==('?',-1)
+    for code,t in [('BE58',0),('BE58',8),('P28A',0),('C172',3),('DA62',2),('SF34',9),('B738',1),('A320',1)]:
+        v=plane(code,t)
+        for choice in PROFILE_NAMES:
+            r=resolve_profile(v,{profile_identity(v):{'choice':choice,'keys':sorted(ALL_KEYS)}})
+            assert CORE_VERT<=r['keys'] and CORE_VERT<=set(key_layout(r)),(code,choice,r)
+            assert {'ALT','VS'}<=r['dials'] and display_label(r,'ALT SEL')=='CAPT ALT'
+            assert len(key_layout(r))==16
+            assert not (resolve_profile(dict(v,single_axis=1),{profile_identity(v):{'choice':choice,'keys':sorted(ALL_KEYS)}})['keys']&VERT_KEYS)
     print('PASS: Diamond, Saab, Baron, Boeing, Airbus profiles, advanced command capability and thrust feedback',flush=True)
     print('PASS: adaptive AP types, manual/custom policy, per-variant preferences, single-axis guards and LAN settings',flush=True)
 
@@ -2323,8 +2343,18 @@ def native_smoke_test(folder):
         values.update({f'icao{i}':ord(c) for i,c in enumerate('BE58')})
         values.update(ap_type=0,single_axis=0,ap_override=0,ALT=370,actual_alt=372,alt=0,ap_bits=128|4)
         feed();drain()
-        if 'ALT' not in panel.active_profile['dials'] or 'ALT SEL' in panel.active_profile['keys']:
-            raise RuntimeError('Baron altitude encoder locked or preselection incorrectly enabled')
+        if not {'ALT','VS'}<=panel.active_profile['dials'] or not CORE_VERT<=panel.active_profile['keys']:
+            raise RuntimeError('Baron core vertical controls locked')
+        click(('key','VS'))
+        if [p for p in drain() if p.startswith((b'CMND',b'DREF'))]!=[command_packet('vertical_speed_pre_sel')]:
+            raise RuntimeError('Baron VS command failed')
+        click(('key','ALT SEL'))
+        if [p for p in drain() if p.startswith((b'CMND',b'DREF'))]!=[command_packet('altitude_arm')]:
+            raise RuntimeError('Baron CAPT ALT command failed')
+        if panel.face.modes['ALT SEL']!=0: raise RuntimeError('Altitude arm annunciated before native confirmation')
+        values.update(alt=1,ap_bits=4|16|32,vs=2);feed();drain()
+        if panel.face.modes['ALT SEL']!=1: raise RuntimeError('Native altitude arm not annunciated')
+        values.update(alt=0,ap_bits=128|4,vs=0);feed();drain()
         click(('knob','ALT'))
         packets=[p for p in drain() if p.startswith((b'CMND',b'DREF'))]
         if packets!=[command_packet('altitude_up')]:
@@ -2340,7 +2370,7 @@ def native_smoke_test(folder):
         if packets!=[command_packet('altitude_down')]*10:
             raise RuntimeError('Coarse altitude encoder sent incorrect native commands')
         values['single_axis']=1;feed();drain()
-        click(('knob','ALT'));no_writes()
+        click(('knob','ALT'));click(('key','ALT SEL'));click(('key','VS'));no_writes()
         if panel.enqueue(('cmd','altitude_up')):
             raise RuntimeError('Confirmed single-axis AP allowed altitude change')
         # Switching simulator endpoints invalidates the old state before any command.
