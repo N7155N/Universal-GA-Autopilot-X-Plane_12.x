@@ -1,4 +1,4 @@
-"""Universal GA autopilot panel V2.9.4 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
+"""Universal GA autopilot panel V2.9.5 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
 import tkinter as tk
 from tkinter import font as tkfont
 import math
@@ -38,6 +38,7 @@ SOURCE_NAMES={0:'NAV1',1:'NAV2',2:'GPS'}
 CDI_COMMANDS={0:'sim/autopilot/hsi_select_nav_1',1:'sim/autopilot/hsi_select_nav_2',2:'sim/autopilot/hsi_select_gps'}
 COURSE_COMMANDS={0:'sim/radios/obs1',1:'sim/radios/obs2',2:'sim/radios/obs_HSI'}
 COURSE_REFS={0:'nav1_obs',1:'nav2_obs',2:'gps_course'}
+APPROACH_COMMANDS={'NAV','approach','back_course'}
 NAV_COMMANDS=set(CDI_COMMANDS.values()) | {c+suffix for c in COURSE_COMMANDS.values() for suffix in ('_up','_down')}
 ALLOWED_COMMANDS={c for _,c,_ in BUTTONS} | {c+suffix for c in DIAL_COMMANDS.values() for suffix in ('_up','_down')} | NAV_COMMANDS
 COMPACT_W=1217
@@ -91,7 +92,24 @@ OPTIONAL = {'gs':AP+'glideslope_status', 'servos':AP+'servos_on',
  'nav1_obs':'sim/cockpit2/radios/actuators/nav1_obs_deg_mag_pilot',
  'nav2_obs':'sim/cockpit2/radios/actuators/nav2_obs_deg_mag_pilot',
  'gps_course':'sim/cockpit/radios/gps_course_degtm',
- 'gps_sequencing':'sim/cockpit/radios/gps_sequencing'}
+ 'gps_sequencing':'sim/cockpit/radios/gps_sequencing',
+ # Read-only monitoring: AP side, selected receiver, signal flags, and native modes.
+ 'ap_side':AP+'autopilot_source',
+ 'source_copilot':'sim/cockpit2/radios/actuators/HSI_source_select_copilot',
+ 'ap_override':'sim/operation/override/override_autopilot',
+ 'nav_src_ref':'sim/cockpit2/radios/indicators/nav_src_ref',
+ 'ian_mode':'sim/cockpit2/radios/indicators/ian_mode',
+ 'nav1_freq':'sim/cockpit/radios/nav1_freq_hz',
+ 'nav2_freq':'sim/cockpit/radios/nav2_freq_hz',
+ 'nav1_horizontal':'sim/cockpit2/radios/indicators/nav1_display_horizontal',
+ 'nav2_horizontal':'sim/cockpit2/radios/indicators/nav2_display_horizontal',
+ 'gps_horizontal':'sim/cockpit/radios/gps_fromto',
+ 'gps_horizontal_copilot':'sim/cockpit/radios/gps_fromto2',
+ 'gps2_horizontal_copilot':'sim/cockpit/radios/gps2_fromto2',
+ 'gps2_vertical':'sim/cockpit/radios/gps2_has_glideslope',
+ 'gpss':AP+'gpss_status','vnav':AP+'vnav_status',
+ 'roll':AP+'roll_status','pitch':AP+'pitch_status',
+ 'toga_lat':AP+'TOGA_lateral_status','toga_vert':AP+'TOGA_status'}
 OPTIONAL.update({
  'mp_left':'sim/cockpit2/engine/indicators/MPR_in_hg[0]',
  'mp_right':'sim/cockpit2/engine/indicators/MPR_in_hg[1]',
@@ -197,16 +215,187 @@ for aircraft, profile in PROFILES.items():
         OPTIONAL[f'profile:{aircraft}:{name}']=path
 REFS.update(OPTIONAL)
 IDS = dict(enumerate(REFS, 1))
-LAMPS = ('FD','NAV','ARM','ALT','AP','HDG','APPR','CPLD','GS','GA')
-def annunciators(v):
-    def active(k, target=2):
-        return None if k not in v else v[k]==target
-    def bit(mask):
-        return None if 'ap_bits' not in v else bool(int(v['ap_bits']) & mask)
-    return {'FD':active('fd',1),'NAV':active('nav',2),
-            'ARM':active('nav',1),'ALT':active('alt'), 'AP':active('servos',1),
-            'HDG':active('heading'),'APPR':None if 'approach' not in v else v['approach'] in (1,2),
-            'CPLD':active('nav'),'GS':active('gs'),'GA':bit(32768|65536)}
+# Read-only FMA: this never generates an autopilot command, writes a dataref,
+# or decides when an axis captures. Native enums and bitmask are independent
+# readback channels; conflicting reports are not displayed as confirmed modes.
+FMA_FIELDS=(('lat','LATERAL'),('lat_arm','ARM'),('vert','VERTICAL'),
+            ('vert_arm','ARM'),('ap','AP / FD'),('appr','APPROACH'))
+FMA_COLORS={-1:'#a7adad',0:'#858c8d',1:'#ffc66d',2:'#86e4a9',3:'#ff746e'}
+def mode_enum(value):
+    return int(value) if value in (0,1,2) else None
+
+def ap_bitmask(v):
+    value=v.get('ap_bits')
+    if isinstance(value,(int,float)) and math.isfinite(value) and 0<=value<=0xffffffff and int(value)==value:
+        return int(value)
+    return None
+
+def checked_mode(v,key,armed,engaged,issues):
+    """Use the native state or the bitmask fallback; never invent a capture."""
+    state=mode_enum(v.get(key))
+    bits=ap_bitmask(v)
+    other=None
+    if bits is not None:
+        if armed and bits&armed and bits&engaged:
+            issues.add(key.upper()); return None
+        other=2 if bits&engaged else 1 if armed and bits&armed else 0
+    if key in v and state is None:
+        issues.add(key.upper()); return None
+    if state is not None and other is not None and state!=other:
+        issues.add(key.upper()); return None
+    return state if state is not None else other
+
+def radio_kind(value):
+    # Legacy NAV frequency is normally 11030 for 110.30 MHz. Accept full
+    # 10-Hz units as well, and reject invalid/unassigned channel values.
+    if not isinstance(value,(int,float)) or not math.isfinite(value): return None
+    if 10800000<=value<=11795000: value=value/1000
+    if not 10800<=value<=11795 or int(value)!=value or int(value)%5: return None
+    return 'LOC' if value<11200 and (int(value)//10)%2 else 'VOR'
+
+def bool_signal(value):
+    return True if value==1 else False if value==0 else None
+
+def approach_monitor(v, pending=False, failed=False):
+    issues=set()
+    bits=ap_bitmask(v)
+    nav=checked_mode(v,'nav',256,512,issues)
+    gs=checked_mode(v,'gs',1024,2048,issues)
+    hdg=checked_mode(v,'heading',0,2,issues)
+    alt=checked_mode(v,'alt',32,16384,issues)
+    vs=checked_mode(v,'vs',0,16,issues)
+    ias=checked_mode(v,'ias',0,8|64,issues)
+    gpss=checked_mode(v,'gpss',0,524288,issues)
+    vnav=checked_mode(v,'vnav',131072,262144,issues)
+    roll=checked_mode(v,'roll',0,4,issues)
+    pitch=checked_mode(v,'pitch',0,128,issues)
+    # Backcourse is a native lateral modifier of NAV, not a separate bit.
+    bc=mode_enum(v.get('bc'))
+    appr=mode_enum(v.get('approach'))
+    side=v.get('ap_side')
+    pilot=v.get('source')
+    src=v.get('source' if side==0 else 'source_copilot') if side in (0,1) else None
+    if src not in SOURCE_NAMES: src=None
+    source_name=SOURCE_NAMES.get(src,'?')
+    if side==1: source_name+=' R'
+    kind='GPS' if src==2 else radio_kind(v.get('nav%d_freq'%(src+1))) if src in (0,1) else None
+    horizontal=vertical=None
+    vertical_label='GS/GP'
+    if src in (0,1):
+        horizontal=bool_signal(v.get('nav%d_horizontal'%(src+1)))
+        flag=v.get('gs%d_flag'%(src+1))
+        vertical=True if flag==0 else False if flag==1 else None
+        # A received radio glide slope is an additional indication of LOC.
+        if kind is None and horizontal is True and vertical is True: kind='LOC'
+        if kind=='LOC': vertical_label='GS'
+    elif src==2:
+        # Copilot GPS may be a shared receiver or GPS2; if those reports
+        # disagree, do not guess which receiver the aircraft is using.
+        h=v.get('gps_horizontal' if side==0 else 'gps_horizontal_copilot')
+        horizontal=h in (1,2) if h in (0,1,2) else None
+        vertical=bool_signal(v.get('gps_vertical'))
+        if side==1:
+            h2=v.get('gps2_horizontal_copilot')
+            second=h2 in (1,2) if h2 in (0,1,2) else None
+            if horizontal!=second: horizontal=None
+            if vertical!=bool_signal(v.get('gps2_vertical')): vertical=None
+        vertical_label='GP'
+    # Integrated approach modes may drive synthetic glidepaths, even with
+    # a radio LOC laterally. Do not interpret a mechanical GS flag as GP.
+    ian=v.get('ian_mode')
+    ref=v.get('nav_src_ref')
+    if ian in (1,2):
+        if ref==1:
+            vertical_label='GP'; vertical=None
+            if ian==2 and src!=2: kind='NAV'; horizontal=None
+        elif ref==3:
+            kind='GLS'; vertical_label='GP'; horizontal=vertical=None
+        elif ref==2 and src in (0,1):
+            kind='LOC'; vertical_label='GS'
+        elif ref not in (0,1,2,3):
+            kind='NAV'; vertical_label='GS/GP'; horizontal=vertical=None
+    lat_label='BC' if bc in (1,2) else (kind or 'NAV')
+    # Native active mode, then separately native armed modes. A conflict
+    # between axes is surfaced rather than assigning a misleading priority.
+    lat_candidates=[(lat_label,nav),( 'HDG',hdg),('GPSS',gpss),('ROLL',roll)]
+    vert_candidates=[(vertical_label,gs),('ALT',alt),('VS',vs),('IAS',ias),('VNAV',vnav),('PIT',pitch)]
+    if bits is not None:
+        lat_candidates.extend((('GA',2 if bits&32768 else 0),('HDG HOLD',2 if bits&1048576 else 0),
+                               ('RATE',2 if bits&2097152 else 0),('TRK',2 if bits&4194304 else 0)))
+        vert_candidates.extend((('GA',2 if bits&65536 else 0),('FPA',2 if bits&8388608 else 0),
+                                ('VNAV SPD',2 if bits&8192 else 0)))
+    else:
+        lat_candidates.append(('GA',mode_enum(v.get('toga_lat'))))
+        vert_candidates.append(('GA',mode_enum(v.get('toga_vert'))))
+    # BC status can be active with a native nav engagement; label the
+    # native NAV channel as BC only when the backcourse is actually active.
+    if bc==1 and nav==2: lat_candidates[0]=(kind or 'NAV',nav)
+    if bc==2 and nav!=2:
+        issues.add('BC')
+    def active_slot(candidates,axis,keys):
+        names=[name for name,status in candidates if status==2]
+        if issues.intersection(keys) or len(names)>1:
+            if len(names)>1: issues.add(axis)
+            return ('MODE ?',1)
+        return (names[0],2) if names else ('---',-1) if any(status is None for _,status in candidates) else ('OFF',0)
+    lat=active_slot(lat_candidates,'LAT',{'NAV','HDG','GPSS','ROLL','BC'})
+    vert=active_slot(vert_candidates,'VERT',{'GS','ALT','VS','IAS','VNAV','PITCH'})
+    lat_arm=(lat_label,1) if nav==1 or bc==1 else ('?',1) if nav is None else ('—',0)
+    arms=[name for name,state in ((vertical_label,gs),('ALT',alt),('VNAV',vnav)) if state==1]
+    vert_arm=('+'.join(arms),1) if arms else ('?',1) if gs is None or alt is None else ('—',0)
+    if bc in (1,2) and gs in (1,2):
+        # Never depict a back-course as a valid front-course ILS descent.
+        issues.add('BC/GS'); vert=('MODE ?',1); vert_arm=('?',1)
+    fd=v.get('fd'); servos=v.get('servos')
+    ap=('AP',2) if servos==1 else ('FD',2) if fd==1 and servos==0 else ('OFF',0) if fd==0 and servos==0 else ('?',-1)
+    # APPR is an independent, native status; green requires both the
+    # expected lateral and vertical capture, not just an APR button state.
+    appr_mode=appr
+    if appr is None: appr_slot=('?',-1)
+    elif appr==0: appr_slot=('OFF',0)
+    elif appr==2 and nav==2 and gs==2 and bc not in (1,2) and not issues:
+        appr_slot=('CAPTURED',2)
+    else: appr_slot=('ARMED' if nav!=2 else 'PARTIAL',1)
+    # Signal validity is distinct from a captured native mode. No synthetic
+    # disconnect, no auto-arming, and no capture solely from signal validity.
+    def sig(flag): return 'OK' if flag is True else 'NO SIG' if flag is False else '?'
+    if not v:
+        return dict(slots={k:('?',-1) for k,_ in FMA_FIELDS},nav_state=None,gs_state=None,
+                    appr_state=None,bc_state=None,primary='Navigation telemetry unavailable',
+                    secondary='AP source unknown',colour=-1,issues=())
+    left=kind or ('NAV' if src in (0,1) else '?')
+    secondary=f'AP SRC {source_name} | {left}: {sig(horizontal)} | {vertical_label}: {sig(vertical)}'
+    warnings=[]; colour=0
+    if nav in (1,2) and horizontal is False:
+        warnings.append(f'{lat_label} SIGNAL '+('LOST' if nav==2 else 'UNAVAIL'))
+        colour=3 if nav==2 else 1
+    if gs in (1,2) and vertical is False and bc not in (1,2):
+        # GPS_has_glideslope indicates SBAS/GBAS, not barometric VNAV.
+        if vertical_label=='GP':
+            warnings.append('GP NOT CONFIRMED'); colour=max(colour,1)
+        else:
+            warnings.append(f'{vertical_label} SIGNAL '+('LOST' if gs==2 else 'UNAVAIL'))
+            colour=max(colour,3 if gs==2 else 1)
+    if (nav==2 and horizontal is None) or (gs==2 and vertical is None):
+        warnings.append('SIGNAL CHECK'); colour=max(colour,1)
+    if issues:
+        warnings.append('MODE CHECK'); colour=max(colour,1)
+    if v.get('ap_override')==1:
+        warnings.append('CUSTOM AP'); colour=max(colour,1)
+    if pending or failed:
+        warnings.append('CDI WAIT' if pending else 'CDI NOT CONFIRMED'); colour=max(colour,1)
+    elif src is None:
+        warnings.append('AP SRC ?'); colour=max(colour,1)
+    elif side==1 and pilot in SOURCE_NAMES and src!=pilot:
+        warnings.append('AP SOURCE DIFFERS'); colour=max(colour,1)
+    # Place red signal warnings before lower priority advisories.
+    primary=' | '.join(warnings) if warnings else secondary
+    if warnings: secondary=f'AP SRC {source_name} | {left}: {sig(horizontal)} | {vertical_label}: {sig(vertical)}'
+    else: secondary=f'AP reference: {source_name} | Native approach modes'
+    return dict(slots=dict(lat=lat,lat_arm=lat_arm,vert=vert,vert_arm=vert_arm,ap=ap,appr=appr_slot),
+                nav_state=nav,gs_state=gs,appr_state=appr_mode,bc_state=bc,primary=primary,
+                secondary=secondary,colour=colour,issues=tuple(sorted(issues)))
+
 
 GEAR_PROFILES={'PA31':(12.0,2/3),'C404':(15.0,0.5)}
 
@@ -398,7 +587,7 @@ class InstrumentFace:
         self.status = 'Waiting for UDP telemetry…'
         self.nav = ('Navigation source unknown', 'GPS mode unknown')
         self.values = {}
-        self.lamp_values = {name:None for name in LAMPS}
+        self.monitor=approach_monitor({})
         self.modes = {label:0 for label,_,_ in BUTTONS}
         self.gear = [None]*3
         self.press = None
@@ -530,11 +719,14 @@ class InstrumentFace:
         self.label('status',15,18,self.status,12,'#e2b65e',True,anchor='w',maxwidth=170 if self.compact else 140)
         # Annunciators share a recessed black strip.
         x=190 if self.compact else 160
-        lamp_w=(w-x-66)/len(LAMPS)
+        lamp_w=(w-x-66)/len(FMA_FIELDS)
         self.screen(x,7,w-x-66,24)
-        for i,name in enumerate(LAMPS):
-            self.label('lamp:'+name,x+(i+.5)*lamp_w,19,name,12 if self.compact else 10,
-                       '#a8adae',True,maxwidth=lamp_w-3)
+        for i,(key,caption) in enumerate(FMA_FIELDS):
+            cx=x+(i+.5)*lamp_w
+            if i: self.line((x+i*lamp_w,9,x+i*lamp_w,29),fill='#555758')
+            self.label(None,cx,12,caption,8,'#a8adae',True,maxwidth=lamp_w-4)
+            self.label('fma:'+key,cx,23,'?',12 if self.compact else 11,
+                       '#a8adae',True,maxwidth=lamp_w-4)
         # Tiny recessed NL engraving. Click to toggle the optional illumination.
         # It is neither an operational annunciator nor a simulator command.
         self.label(None,w-50,19.5,'NL',11,'#101112',True)
@@ -671,7 +863,7 @@ class InstrumentFace:
 
     def update_face(self):
         self.set_text('status',self.status,'#95e4ad' if self.ready else '#e5bf77')
-        self.set_text('nav0',self.nav[0])
+        self.set_text('nav0',self.nav[0],FMA_COLORS.get(self.monitor['colour'],'#a8d6df') if self.monitor['colour'] else '#a8d6df')
         # Brief decorative credit only in the secondary navigation text row.
         # Connection, GS/GP, AP modes, source, course and all warnings stay visible.
         tribute=time.monotonic()<self.panel.tribute_until
@@ -679,7 +871,7 @@ class InstrumentFace:
                       '#a4d8bc' if tribute else '#a9afad')
         v=self.values
         source,course,course_label,course_writable=course_state(v if self.ready else {})
-        switching=self.panel.source_pending is not None
+        switching=self.panel.source_pending is not None or self.panel.source_failed is not None
         self.set_text('course_source',course_label,'#83d6e7' if course is not None else '#858c8d')
         self.set_text('cdi_source',SOURCE_NAMES.get(source,'---'),'#ffcc78' if switching else '#b693f2' if source==2 else '#83d6e7' if source is not None else '#858c8d')
         self.set_text('sel:CRS',f'{round(course)%360:03d}' if course is not None else '---',
@@ -709,9 +901,8 @@ class InstrumentFace:
             cx,cy=x*self.sx,y*self.sy
             self.canvas.coords(pointer,cx+(r-4)*scale*math.sin(angle),cy-(r-4)*scale*math.cos(angle),
                                cx+3*scale*math.sin(angle),cy-3*scale*math.cos(angle))
-        for name,on in self.lamp_values.items():
-            self.set_text('lamp:'+name,name if on is not None else name+' ?',
-                          '#ffc66d' if on else '#a7adad' if on is False else '#929d9d')
+        for name,(label,mode) in self.monitor['slots'].items():
+            self.set_text('fma:'+name,label,FMA_COLORS[mode])
         for label in self.key_parts: self.paint_key(label)
         for i,dot in self.gear_parts.items():
             ratio=self.gear[i]
@@ -720,6 +911,10 @@ class InstrumentFace:
     def paint_key(self,label):
         if label not in self.key_parts: return
         mode=self.modes.get(label,0) if self.ready else -1
+        if label in ('NAV','APPR','B/C') and (self.panel.source_pending is not None or self.panel.source_failed is not None
+            or self.values.get('source') not in SOURCE_NAMES):
+            # Inhibit new mode requests while retaining the actual FMA modes.
+            mode=-1
         face_color,fg,light=KEY_COLORS.get(mode,KEY_COLORS[0])
         if self.panel.night_mode and mode in (0,-1):
             # Only inactive/disabled keys are tinted; armed/active modes unchanged.
@@ -842,7 +1037,7 @@ class Panel:
     def __init__(self):
         self.root=tk.Tk()
         self.root.withdraw()
-        self.root.title('Universal GA Autopilot • V2.9.4 UDP')
+        self.root.title('Universal GA Autopilot • V2.9.5 UDP')
         self.root.configure(bg='#141516')
         self.closing=False
         self.last_error_log=-10.
@@ -868,6 +1063,7 @@ class Panel:
         self.ready=False; self.allowed=False
         self.baro_pending=None
         self.source_pending=None
+        self.source_failed=None
         self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
         self.sock.bind(('127.0.0.1',0)); self.sock.setblocking(False)
         self.received={}; self.last_sub=-10.; self.last_render=0.; self.poll_job=None
@@ -885,7 +1081,7 @@ class Panel:
             self.apply_mac_window()
             # Reapply when Aqua remaps the window, without grabbing focus.
             self.root.bind('<Map>',self.mac_mapped,add='+')
-        logger.info('v2.9.4 started: platform=%s, Tk=%s, native_mac=%s',
+        logger.info('v2.9.5 started: platform=%s, Tk=%s, native_mac=%s',
                     sys.platform,self.root.tk.call('info','patchlevel'),self.mac_native)
         self.poll()
     def toggle_night(self):
@@ -950,6 +1146,7 @@ class Panel:
             self.allowed=self.ready=False
             self.baro_pending=None
             self.source_pending=None
+            self.source_failed=None
             return False
         return True
     def log_error(self,context,exc_info):
@@ -963,13 +1160,14 @@ class Panel:
         self.values.clear()
         self.baro_pending=None
         self.source_pending=None
+        self.source_failed=None
         self.last_sub=-10.
         self.last_render=0.
         self.face.ready=False
         self.face.status=message
         self.face.values={}
         self.face.nav=('Navigation source unknown','GPS mode unknown')
-        self.face.lamp_values={name:None for name in LAMPS}
+        self.face.monitor=approach_monitor({})
         self.face.gear=[None]*3
         try:
             self.update_gear({},'')
@@ -1033,6 +1231,9 @@ class Panel:
     def enqueue(self,item):
         if item[0] != 'cmd' or item[1] not in ALLOWED_COMMANDS: return False
         if self.commands_allowed():
+            if item[1] in APPROACH_COMMANDS and (self.source_pending is not None or self.source_failed is not None
+                    or self.fresh_navigation().get('source') not in SOURCE_NAMES):
+                return False
             try:
                 self.sock.sendto(command_packet(item[1]),TARGET)
                 return True
@@ -1049,9 +1250,13 @@ class Panel:
         target=(int(source)+1)%3
         if self.enqueue(('cmd',CDI_COMMANDS[target])):
             self.source_pending=(target,time.monotonic())
+            self.source_failed=None
+            self.last_render=0.
+            self.face.monitor=approach_monitor(self.face.values,pending=True)
+            self.face.nav=(self.face.monitor['primary'],self.face.monitor['secondary'])
             self.face.update_face()
     def nudge_course(self,steps,coarse):
-        if not self.commands_allowed() or self.source_pending is not None: return
+        if not self.commands_allowed() or self.source_pending is not None or self.source_failed is not None: return
         source,value,_,writable=course_state(self.fresh_navigation())
         if not writable: return
         amount=steps*(10 if coarse else 1)
@@ -1097,8 +1302,10 @@ class Panel:
                     idx,value=struct.unpack_from('<if',data,offset)
                     if idx in IDS and math.isfinite(value):
                         key=IDS[idx]; self.values[key]=value; self.received[key]=now
-                        if key=='source' and self.source_pending and value==self.source_pending[0]:
+                        if key=='source' and ((self.source_pending and value==self.source_pending[0])
+                                             or (self.source_failed is not None and value==self.source_failed)):
                             self.source_pending=None
+                            self.source_failed=None
                             self.last_render=0.
                         if key=='qnh' and self.baro_pending and abs(value*33.8638866667-self.baro_pending[0])<0.15:
                             self.baro_pending=None
@@ -1113,8 +1320,11 @@ class Panel:
             if not self.ready:
                 self.baro_pending=None
                 self.source_pending=None
+                self.source_failed=None
             elif self.source_pending and (now-self.source_pending[1]>1.25 or 'source' not in self.fresh_navigation(now)):
+                self.source_failed=self.source_pending[0]
                 self.source_pending=None
+                self.last_render=0.
             if now-self.last_render>=.1:
                 v={k:val for k,val in self.values.items() if now-self.received.get(k,float('-inf'))<FRESH_SECONDS}
                 v['bank_values']=[v.get(f'bank{i}',0) for i in range(6)]
@@ -1137,26 +1347,29 @@ class Panel:
             icao=''.join(chr(int(v.get(f'icao{i}',0))) for i in range(4) if 32<=v.get(f'icao{i}',0)<127)
             self.update_gear(v if self.ready else {},icao)
             profile=PROFILES.get(icao,{})
-            lamps=annunciators(v if self.ready else {})
+            monitor=approach_monitor(v if self.ready else {},self.source_pending is not None,self.source_failed is not None)
+            self.face.monitor=monitor
+            # Optional aircraft profiles remain supplementary; never use a
+            # custom lamp alone to claim a native LOC/GS capture.
+            extras=[]
             for name in ('CPLD','ARM'):
                 key=f'profile:{icao}:{name}'
-                if name in profile.get('refs',{}):
-                    lamps[name]=None if key not in v else v[key]==profile.get('active',{}).get(name,1)
+                if name in profile.get('refs',{}) and key in v:
+                    if v[key]==profile.get('active',{}).get(name,1): extras.append(name)
             mode_value=v.get(f'profile:{icao}:gps_mode')
-            mode=profile.get('gps_modes',{}).get(str(int(mode_value)), 'UNKNOWN') if mode_value is not None else 'UNKNOWN'
-            self.face.lamp_values=lamps
-            src={0:'VLOC 1',1:'VLOC 2',2:'GPS'}.get(v.get('source'),'UNKNOWN') if self.ready else 'UNKNOWN'
-            flag=v.get({'VLOC 1':'gs1_flag','VLOC 2':'gs2_flag'}.get(src,''))
-            signal='VALID' if flag==0 else 'NO SIGNAL' if flag==1 else 'UNKNOWN'
-            gs={0:'OFF',1:'ARMED',2:'CAPTURED'}.get(v.get('gs'),'UNKNOWN') if self.ready else 'UNKNOWN'
-            gps={0:'NO',1:'YES'}.get(v.get('gps_vertical'),'UNKNOWN') if self.ready else 'UNKNOWN'
-            self.face.nav=(f"Radio GS: {signal} | GS/GP: {gs}",
-                           f"GPS vertical: {gps} | GPS mode: {mode} | {'PROFILE' if profile else 'GENERIC'}")
+            mode=profile.get('gps_modes',{}).get(str(int(mode_value))) if mode_value is not None else None
+            if mode: extras.append(str(mode))
+            self.face.nav=(monitor['primary'],monitor['secondary']+(' | '+', '.join(extras) if extras else ''))
             for label,_,state in BUTTONS:
                 n=v.get(state,0)
+                if state in ('nav','approach','bc'):
+                    n=monitor[{'nav':'nav_state','approach':'appr_state','bc':'bc_state'}[state]]
+                    if n is None: n=-1
+                    if state in ('nav','bc') and n==2 and monitor['slots']['lat'][1]!=2: n=-1
+                    if state=='approach' and n==2 and monitor['slots']['appr'][1]!=2: n=1
                 if state=='alt_arm':n=1 if v.get('alt')==1 else 0
                 if state=='alt':n=2 if n==2 else 0
-                if state=='ap':n=2 if v.get('servos')==1 else 0
+                if state=='ap':n=2 if v.get('servos')==1 else 0 if v.get('servos')==0 else -1
                 if state in ('fd','yaw'):n=2 if n else 0
                 if state=='half' and self.ready:
                     angles=v['bank_values']; idx=int(v['bank'])-1
@@ -1182,6 +1395,53 @@ class Panel:
         self.sock.close()
         save_geometry(CONFIG,geometry_string((self.root.winfo_width(),self.root.winfo_height(),self.root.winfo_x(),self.root.winfo_y())),self.night_mode)
         self.root.destroy()
+
+def fma_self_test():
+    """Deterministic mode/readback tests; simulation data only, no socket or GUI."""
+    base=dict(source=0,ap_side=0,source_copilot=1,nav1_freq=11030,
+              nav2_freq=11390,nav1_horizontal=1,nav2_horizontal=1,
+              gs1_flag=0,gs2_flag=1,gps_horizontal=1,gps_vertical=1,
+              fd=1,servos=1,heading=2,alt=2,nav=0,gs=0,approach=0,
+              bc=0,vs=0,ias=0,gpss=0,vnav=0,roll=0,pitch=0,ap_bits=2|16384)
+    def check(expected,**changes):
+        sample={**base,**changes}
+        m=approach_monitor(sample)
+        for field,pair in expected.items():
+            assert m['slots'][field]==pair,(field,pair,m)
+        return m
+    check(dict(lat=('HDG',2),vert=('ALT',2),ap=('AP',2),appr=('OFF',0)))
+    check(dict(lat=('HDG',2),lat_arm=('LOC',1),vert=('ALT',2),vert_arm=('GS',1),appr=('ARMED',1)),
+          nav=1,gs=1,approach=1,ap_bits=2|16384|256|1024)
+    check(dict(lat=('LOC',2),vert=('ALT',2),vert_arm=('GS',1),appr=('PARTIAL',1)),
+          heading=0,nav=2,gs=1,approach=1,ap_bits=512|16384|1024)
+    captured=dict(heading=0,alt=0,nav=2,gs=2,approach=2,ap_bits=512|2048)
+    check(dict(lat=('LOC',2),vert=('GS',2),appr=('CAPTURED',2)),**captured)
+    lost=check(dict(lat=('LOC',2),vert=('GS',2)),**captured,nav1_horizontal=0,gs1_flag=1)
+    assert lost['colour']==3 and 'LOC SIGNAL LOST' in lost['primary'] and 'GS SIGNAL LOST' in lost['primary']
+    check(dict(lat=('GPS',2),vert=('GP',2),appr=('CAPTURED',2)),source=2,**captured)
+    check(dict(lat=('VOR',2),vert=('ALT',2),appr=('OFF',0)),
+          source=1,heading=0,nav=2,ap_bits=512|16384)
+    check(dict(lat=('LOC',2),vert=('GS',2)),source=1,nav2_freq=10990,gs2_flag=0,**captured)
+    mismatch=check(dict(lat=('VOR',2),vert=('ALT',2)),ap_side=1,heading=0,nav=2,ap_bits=512|16384)
+    assert 'AP SOURCE DIFFERS' in mismatch['primary']
+    check(dict(lat=('BC',2),vert=('ALT',2)),heading=0,nav=2,bc=2,ap_bits=512|16384)
+    check(dict(lat=('BC',2),vert=('MODE ?',1)),**captured,bc=2)
+    bad=check(dict(lat=('MODE ?',1)),nav=2,ap_bits=2|16384)
+    assert 'MODE CHECK' in bad['primary']
+    unknown=approach_monitor({})
+    assert all(pair==('?',-1) for pair in unknown['slots'].values())
+    partial={**base,**captured};partial.pop('ap_bits')
+    assert approach_monitor(partial)['slots']['vert']==('GS',2)
+    partial.pop('gs')
+    assert approach_monitor(partial)['slots']['vert'][1]!=2
+    assert 'CDI WAIT' in approach_monitor(base,pending=True)['primary']
+    assert 'CDI NOT CONFIRMED' in approach_monitor(base,failed=True)['primary']
+    # No artificial hold or capture on valid reception, or from invalid enums.
+    check(dict(lat=('HDG',2),vert=('ALT',2)),nav1_horizontal=1,gs1_flag=0)
+    check(dict(lat=('MODE ?',1)),nav=9)
+    assert command_packet('NAV')==b'CMND\0sim/autopilot/NAV\0'
+    assert command_packet('approach')==b'CMND\0sim/autopilot/approach\0'
+    print('PASS: native FMA readback, ILS arm/LOC/GS sequence, NAV2/VOR/GPS/BC, source side, signal loss, mode conflicts and stale data',flush=True)
 
 def native_smoke_test(folder):
     # Internal build check: real bundled GUI and AppKit, isolated settings/UDP.
@@ -1217,7 +1477,9 @@ def native_smoke_test(folder):
         values={k:0 for k in REFS}
         values.update({f'icao{i}':ord(c) for i,c in enumerate('C172')})
         values.update(source=0,nav1_obs=359,nav2_obs=123,gps_course=220,
-                      gps_sequencing=0,gps_wpt_valid=1,qnh=29.92)
+                      gps_sequencing=0,gps_wpt_valid=1,qnh=29.92,
+                      ap_side=0,nav1_freq=11030,nav1_horizontal=1,gs1_flag=0,
+                      servos=1,fd=1,heading=2,alt=2,ap_bits=2|16384)
         def feed():
             previous=panel.received.get('source',float('-inf'))
             server.sendto(b'RREF\0'+b''.join(struct.pack('<if',i,float(values[k])) for i,k in IDS.items()),
@@ -1236,25 +1498,57 @@ def native_smoke_test(folder):
         def center(action):
             bounds=next(bounds for candidate,bounds in panel.face.hits if candidate==action)
             return int((bounds[0]+bounds[2])/2),int((bounds[1]+bounds[3])/2)
+        def click(action):
+            x,y=center(action)
+            panel.face.canvas.event_generate('<Button-1>',x=x,y=y)
+            panel.face.canvas.event_generate('<ButtonRelease-1>',x=x,y=y)
+            panel.root.update()
+        def no_writes():
+            if any(packet.startswith((b'CMND',b'DREF')) for packet in drain()):
+                raise RuntimeError('Unexpected UDP write during FMA monitoring')
+        def fma_value(field,expected):
+            value=panel.face.canvas.itemcget(panel.face.texts['fma:'+field][0],'text')
+            if value!=expected: raise RuntimeError(f'Native FMA {field}: {value} != {expected}')
         drain()
         feed()
         if not panel.ready: raise RuntimeError('Native UDP mock did not connect')
+        fma_value('lat','HDG'); fma_value('vert','ALT')
+        drain()
+        click(('key','APPR'))
+        if command_packet('approach') not in drain(): raise RuntimeError('Native APPR command failed')
+        values.update(nav=1,gs=1,approach=1,ap_bits=2|16384|256|1024)
+        feed(); fma_value('lat_arm','LOC'); fma_value('vert_arm','GS'); no_writes()
+        values.update(heading=0,nav=2,ap_bits=512|16384|1024)
+        feed(); fma_value('lat','LOC'); fma_value('vert_arm','GS'); no_writes()
+        values.update(alt=0,gs=2,approach=2,ap_bits=512|2048)
+        feed(); fma_value('lat','LOC'); fma_value('vert','GS'); fma_value('appr','CAPTURED'); no_writes()
+        values.update(nav1_horizontal=0,gs1_flag=1)
+        feed(); fma_value('lat','LOC'); fma_value('vert','GS'); no_writes()
+        if panel.face.monitor['colour']!=3: raise RuntimeError('Native FMA signal loss not shown')
+        values.update(nav=0,gs=0,approach=0,heading=2,alt=2,ap_bits=2|16384,nav1_horizontal=1,gs1_flag=0)
+        feed(); no_writes()
         x,y=center(('knob','CRS'))
         middle='<Button-3>' if panel.root.tk.call('tk','windowingsystem')=='aqua' else '<Button-2>'
         panel.face.canvas.event_generate(middle,x=x,y=y)
         panel.root.update()
         if command_packet(CDI_COMMANDS[1]) not in drain() or panel.source_pending is None:
             raise RuntimeError('Native middle-click CDI command failed')
+        click(('key','NAV')); click(('key','APPR')); click(('key','B/C')); no_writes()
         values['source']=1
         feed()
         if panel.source_pending is not None: raise RuntimeError('Native CDI confirmation failed')
+        click(('key','NAV'))
+        if command_packet('NAV') not in drain(): raise RuntimeError('Native NAV blocked after confirmed CDI')
+
         x,y=center(('cdi',None))
         panel.face.canvas.event_generate('<Button-1>',x=x,y=y)
         panel.face.canvas.event_generate('<ButtonRelease-1>',x=x,y=y)
         panel.root.update()
         if command_packet(CDI_COMMANDS[2]) not in drain():
             raise RuntimeError('Native CDI button command failed')
-        drain()
+        click(('key','APPR')); no_writes()
+        values['source']=2
+        feed(); no_writes()
         x,y=center(('night',None))
         initial=panel.night_mode
         panel.face.canvas.event_generate('<Button-1>',x=x,y=y)
@@ -1262,7 +1556,7 @@ def native_smoke_test(folder):
         panel.root.update()
         if panel.night_mode==initial or any(packet.startswith((b'CMND',b'DREF')) for packet in drain()):
             raise RuntimeError('NL lighting toggle failed or sent simulator command')
-        logger.info('PASS: bundled native window, AppKit properties, CRS/CDI canvas, native CDI mouse/UDP, NL lighting toggle and WAV; accessory=%s',panel.mac_accessory)
+        logger.info('PASS: bundled native window, AppKit properties, FMA ILS sequence and signal loss, native NAV/APPR/CDI interlock, NL lighting toggle and WAV; accessory=%s',panel.mac_accessory)
         (Path(folder)/'smoke-passed').write_text('OK',encoding='utf-8')
     except Exception:
         logger.exception('Native smoke check failed')
@@ -1272,7 +1566,9 @@ def native_smoke_test(folder):
         server.close()
 
 if __name__=='__main__':
-    if len(sys.argv)==3 and sys.argv[1]=='--native-smoke-test':
+    if len(sys.argv)==2 and sys.argv[1]=='--fma-self-test':
+        fma_self_test()
+    elif len(sys.argv)==3 and sys.argv[1]=='--native-smoke-test':
         native_smoke_test(sys.argv[2])
     else:
         setup_log()
