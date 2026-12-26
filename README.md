@@ -1,6 +1,18 @@
-# Universal GA Autopilot v3.0.0 — private release project
+# Universal GA Autopilot v3.1.0 — private release project
 
 A standalone desktop autopilot panel for X-Plane 12, using native UDP (localhost port 49000 by default; configurable for a trusted local network). No FlyWithLua or telemetry bridge is required.
+
+## V3.1.0 — Aircraft-family control layouts
+
+- Diamond DA40/42/62/50 with native GFC 700: FLC (native pitch speed mode), VNV (native geometric descent), altitude preselection, manual power. No autothrottle.
+- Saab 340 (SF34): IAS, CLIMB, ALTS and yaw damper where supported by native AP. No autothrottle. Legacy/custom variants may require manual selection.
+- Baron BE55/56/58: classic ALT, HDG, NAV, APPR, BC, pitch rocker and yaw damper when configured. GFC 700 retrofit follows Modern GA instead. No autothrottle.
+- Boeing 737-family and other recognised Boeing transports: HDG SEL, VOR LOC, APP, LVL CHG, native GPSS LNAV, FMS VNAV, A/T ARM, SPEED and A/T OFF.
+- Airbus A320/A330-family and recognised Airbus transports: NAV (FMS), LOC, APPR, OP CLB/DES (native level-change equivalent), FMS VNAV, A/THR ARM/SPD/OFF. These are native X-Plane equivalents, not a replica of Airbus FCU push/pull, dual AP or full FMGS/FADEC custom logic.
+- Advanced airliner functions require matching family, native airliner AP type, no autopilot override and valid fresh status. The native arm flag alone is not evidence of installed equipment. No virtual throttle or custom pitch controller; FLC/LVL CHG requests native level_change. Airliner VNAV requests FMS; GA VNV requests vnav. Explicit A/T ARM precedes SPEED, A/T OFF hard-disarms. Native A/T readback indicates OFF/ARM/SPD/REF/IDLE or unknown.
+- Unknown/custom plug-in aircraft retain a conservative fallback; family layouts are not evidence of actual add-on support. IAS adjustments are disabled when the native speed selector is in Mach mode (or airliner units unknown), with indicated knot-equivalent readback retained. Native ILS capture and existing diagnostics are preserved.
+- Manual layouts and CUSTOM selection remain available (up to 15 controls plus AP ENG). Advanced thrust controls remain guarded; manual profile cannot override incompatible native evidence.
+- References: Laminar X-Plane Developer articles on preconfigured autopilots, autopilot VNAV, LNAV/GPSS and autothrottle; Laminar 737/A330/Baron operating manuals; Garmin DA62 G1000 NXi guide; Saab 340 AFS documented mode list. Aircraft-specific add-ons require in-simulator validation; custom plugin adapters may be needed.
 
 ## V3.0.0 — Adaptive Autopilot Architecture
 
@@ -52,9 +64,9 @@ Go to **Actions → Build Universal GA Autopilot → Run workflow**. Select all 
 
 | Platform | Release file |
 |---|---|
-| Windows x64 | `Universal_GA_Autopilot_v3.0.0_Windows_x64.exe` |
-| Apple Silicon Mac | `Universal_GA_Autopilot_v3.0.0_AppleSilicon.dmg` |
-| Linux x64 | `Universal_GA_Autopilot_v3.0.0_Linux_x64.tar.gz` |
+| Windows x64 | `Universal_GA_Autopilot_v3.1.0_Windows_x64.exe` |
+| Apple Silicon Mac | `Universal_GA_Autopilot_v3.1.0_AppleSilicon.dmg` |
+| Linux x64 | `Universal_GA_Autopilot_v3.1.0_Linux_x64.tar.gz` |
 
 Users need only the corresponding native download. On macOS, open the DMG and drag the app to Applications. On Linux, extract the tar.gz and run the native executable; a graphical desktop and a compatible glibc-based system (Ubuntu 22.04 or newer baseline) are required. No Python installation or X-Plane file modifications are necessary. For affected users, remove only the old TelemetryBridge_AutoGate_v05.lua from FlyWithLua's active Scripts directory before restarting X-Plane.
 
