@@ -1,6 +1,13 @@
-# Universal GA Autopilot v2.9.5 — private release project
+# Universal GA Autopilot v2.9.6 — private release project
 
 A standalone desktop autopilot panel for X-Plane 12, using the native localhost UDP interface on port 49000. No FlyWithLua or telemetry bridge is required.
+
+## V2.9.6 — Stability and approach monitoring
+
+- VS now shows ACT (pilot indicated FPM) and SEL (native selected FPM), independently. CRS adds signed native glideslope deviation in dots, selected from the active AP's NAV1/NAV2 receiver and pilot/copilot side. Invalid, stale, GPS or backcourse guidance displays dashes; this readout never generates control commands.
+- A sustained, confirmed loss of active vertical mode with AP engaged is highlighted in red, including ALT LOST / GS ARMED during approach. A 0.6-second guard suppresses short mode handovers; unknown/conflicting telemetry does not imply loss. A confirmed single-axis AP with no previous vertical mode receives a lateral-only advisory rather than a false red alarm.
+- Rotating local application log records stable FMA transitions, native state, AP type/single-axis/override, altitude and VSI actual/selected, approach signals/deviation, deliberate panel mode/CDI commands and altitude/VS dial requests. These diagnostics are local; no extra plugin or upload.
+- Native AP capture and servo logic remain untouched. No automatic ALT re-engage, forced GS capture or disconnect. The earlier Warrior II simulator test showed loss of ALT before GS capture; manual ALT re-engagement was followed by native LOC/GS tracking. The root cause needs a repeat live approach with the new log.
 
 ## V2.9.5 — Native approach monitoring & flight mode annunciation
 
@@ -37,9 +44,9 @@ Go to **Actions → Build Universal GA Autopilot → Run workflow**. Select all 
 
 | Platform | Release file |
 |---|---|
-| Windows x64 | `Universal_GA_Autopilot_v2.9.5_Windows_x64.exe` |
-| Apple Silicon Mac | `Universal_GA_Autopilot_v2.9.5_AppleSilicon.dmg` |
-| Linux x64 | `Universal_GA_Autopilot_v2.9.5_Linux_x64.tar.gz` |
+| Windows x64 | `Universal_GA_Autopilot_v2.9.6_Windows_x64.exe` |
+| Apple Silicon Mac | `Universal_GA_Autopilot_v2.9.6_AppleSilicon.dmg` |
+| Linux x64 | `Universal_GA_Autopilot_v2.9.6_Linux_x64.tar.gz` |
 
 Users need only the corresponding native download. On macOS, open the DMG and drag the app to Applications. On Linux, extract the tar.gz and run the native executable; a graphical desktop and a compatible glibc-based system (Ubuntu 22.04 or newer baseline) are required. No Python installation or X-Plane file modifications are necessary. For affected users, remove only the old TelemetryBridge_AutoGate_v05.lua from FlyWithLua's active Scripts directory before restarting X-Plane.
 

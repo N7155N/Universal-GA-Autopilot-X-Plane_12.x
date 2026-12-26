@@ -1,4 +1,4 @@
-"""Universal GA autopilot panel V2.9.5 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
+"""Universal GA autopilot panel V2.9.6 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
 import tkinter as tk
 from tkinter import font as tkfont
 import math
@@ -123,6 +123,12 @@ OPTIONAL.update({
 # Optional, read-only native XP12 navigation/weather values.
 RADIO_IND = 'sim/cockpit2/radios/indicators/'
 OPTIONAL.update({
+    # Optional readbacks: indicated VSI, source-side ILS needle, and native AP configuration.
+    'actual_vs': 'sim/cockpit2/gauges/indicators/vvi_fpm_pilot',
+    'ap_type': 'sim/aircraft/autopilot/preconfigured_ap_type',
+    'single_axis': 'sim/aircraft/autopilot/single_axis_autopilot',
+    **{f'gs{n}_dots_{side}': RADIO_IND+f'nav{n}_vdef_dots_{side}'
+       for n in (1,2) for side in ('pilot','copilot')},
     'area_qnh_pas': 'sim/weather/aircraft/qnh_pas',
     'nav1_dme_nm': RADIO_IND+'nav1_dme_distance_nm',
     'nav1_dme_valid': RADIO_IND+'nav1_has_dme',
@@ -255,6 +261,27 @@ def radio_kind(value):
 
 def bool_signal(value):
     return True if value==1 else False if value==0 else None
+
+def gs_deviation(v):
+    # Signed native ILS needle deviation in dots, NOT a calculated glidepath.
+    # The actual AP's source/side may differ from the pilot CDI selector.
+    side=v.get('ap_side')
+    src=v.get('source' if side==0 else 'source_copilot') if side in (0,1) else None
+    if src not in (0,1) or v.get('bc') in (1,2): return None
+    if v.get('ian_mode') in (1,2) and v.get('nav_src_ref')!=2: return None
+    n=int(src)+1
+    if radio_kind(v.get(f'nav{n}_freq'))!='LOC' or v.get(f'gs{n}_flag')!=0:
+        return None
+    value=v.get(f'gs{n}_dots_'+('pilot' if side==0 else 'copilot'))
+    if not isinstance(value,(int,float)) or not math.isfinite(value) or abs(value)>99: return None
+    return value
+
+def format_gs(v):
+    value=gs_deviation(v)
+    if value is None: return 'GS --- dot','#858c8d'
+    # Avoid a negative signed zero after rounding.
+    value=0.0 if abs(value)<.05 else value
+    return f'GS {value:+.1f} dot','#83d6e7'
 
 def approach_monitor(v, pending=False, failed=False):
     issues=set()
@@ -395,6 +422,102 @@ def approach_monitor(v, pending=False, failed=False):
     return dict(slots=dict(lat=lat,lat_arm=lat_arm,vert=vert,vert_arm=vert_arm,ap=ap,appr=appr_slot),
                 nav_state=nav,gs_state=gs,appr_state=appr_mode,bc_state=bc,primary=primary,
                 secondary=secondary,colour=colour,issues=tuple(sorted(issues)))
+
+# RREF is asynchronous. Confirm a sustained OFF state instead of warning
+# during the brief normal handover ALT -> GS. Never send control commands here.
+VERT_LOSS_SECONDS=.6
+MODE_LOG_SECONDS=.2
+AP_COMMANDS={command for _,command,_ in BUTTONS}|set(CDI_COMMANDS.values())
+MODE_LOG_FIELDS=('ap_bits','heading','nav','gs','approach','alt','vs','ias','pitch','vnav',
+                 'roll','bc','servos','fd','source','source_copilot','ap_side','ap_type',
+                 'single_axis','ap_override')
+CONTEXT_LOG_FIELDS=('actual_alt','ALT','actual_vs','VS','actual_hdg','HDG','actual_ias',
+                    'agl','ground','nav1_dme_nm','nav2_dme_nm','nav1_freq','nav2_freq',
+                    'gs1_flag','gs2_flag','nav1_horizontal','nav2_horizontal')
+
+def diagnostic_context(v):
+    values={k:round(v[k],2) for k in MODE_LOG_FIELDS+CONTEXT_LOG_FIELDS
+            if k in v and isinstance(v[k],(int,float)) and math.isfinite(v[k])}
+    dots=gs_deviation(v)
+    if dots is not None: values['gs_dots']=round(dots,2)
+    return json.dumps(values,separators=(',',':'),sort_keys=True)
+
+class ApproachDiagnostics:
+    def __init__(self, log=logger):
+        self.log=log
+        self.aircraft=None
+        self.last_vertical=None
+        self.off_since=None
+        self.warning=None
+        self.pending_key=None
+        self.pending_since=0.
+        self.logged_key=None
+    def reset(self):
+        self.aircraft=None
+        self.last_vertical=None
+        self.off_since=None
+        self.warning=None
+        self.pending_key=None
+        self.logged_key=None
+    def observe(self,v,m,aircraft,now):
+        # Only report fresh, coherent native readback. No overrides or auto-rearming.
+        if not v:
+            if self.aircraft is not None: self.log.info('AP TELEMETRY LOST aircraft=%s',self.aircraft)
+            self.reset()
+            return m
+        if aircraft!=self.aircraft:
+            self.reset()
+            self.aircraft=aircraft
+        slots=m['slots']
+        ap_active=slots['ap']==('AP',2)
+        vertical=slots['vert']
+        gs_armed=m['gs_state']==1
+        armed_label=slots['vert_arm'][0].split('+')[0] if gs_armed else ''
+        warning=None
+        if not ap_active or v.get('ground')==1:
+            self.last_vertical=None
+            self.off_since=None
+        elif vertical[1]==2:
+            self.last_vertical=vertical[0]
+            self.off_since=None
+        elif vertical==('OFF',0) and (gs_armed or self.last_vertical is not None):
+            if self.off_since is None: self.off_since=now
+            if now-self.off_since>=VERT_LOSS_SECONDS:
+                if v.get('single_axis')==1 and not self.last_vertical:
+                    if gs_armed: warning=('LATERAL ONLY | '+armed_label+' ARMED',1)
+                else:
+                    label=(self.last_vertical+' LOST') if self.last_vertical else 'NO VERT MODE'
+                    warning=(label+(' | '+armed_label+' ARMED' if gs_armed else ' | NO VERT MODE'),3)
+        else:
+            # Unknown/conflicted telemetry is not evidence of a mode loss.
+            self.off_since=None
+        if warning!=self.warning:
+            if warning:
+                self.log.warning('AP VERTICAL ALERT aircraft=%s %s state=%s',aircraft,warning[0],diagnostic_context(v))
+            elif self.warning:
+                self.log.info('AP VERTICAL ALERT CLEAR aircraft=%s state=%s',aircraft,diagnostic_context(v))
+            self.warning=warning
+        # Log mode transitions and source changes, never per-frame altitude or needle jitter.
+        key=(tuple(slots.items()),tuple(v.get(k) for k in MODE_LOG_FIELDS),m['issues'])
+        if key!=self.pending_key:
+            self.pending_key=key
+            self.pending_since=now
+        elif key!=self.logged_key and now-self.pending_since>=MODE_LOG_SECONDS:
+            self.log.info('AP MODE aircraft=%s fma=%s state=%s',aircraft,
+                          ' '.join(f'{k}={label}' for k,(label,_) in slots.items()),diagnostic_context(v))
+            self.logged_key=key
+        if not warning: return m
+        # Retain native labels (OFF, ARMED, PARTIAL) rather than claiming a capture.
+        # A separate red vertical OFF label and message make the loss conspicuous.
+        result=dict(m)
+        if m['colour']==3:
+            result['secondary']=warning[0]
+        else:
+            result['primary']=warning[0]
+            result['secondary']=m['primary']
+        result['colour']=max(m['colour'],warning[1])
+        result['vertical_alert']=warning[1]
+        return result
 
 
 GEAR_PROFILES={'PA31':(12.0,2/3),'C404':(15.0,0.5)}
@@ -752,12 +875,12 @@ class InstrumentFace:
         elif k=='CRS':
             self.label('course_source',x+w/2,y+29,'NO SOURCE',12,'#83d6e7',True,maxwidth=w-10)
             self.label('sel:CRS',x+w/2,y+51,'---',23,color,True,True,maxwidth=w-10)
+            self.label('gs_deviation',x+w/2,y+72,'GS --- dot',10,'#858c8d',True,True,maxwidth=w-8)
             self.label(None,x+w/2,y+h-10,'PUSH: CDI',9,'#aab0ae',maxwidth=w-10)
         else:
-            if k!='VS':
-                self.label(None,x+10,y+29,'ACT',9,'#a1a8a7',True,anchor='w')
-                self.label('actual:'+{'IAS':'actual_ias','HDG':'actual_hdg','ALT':'actual_alt'}[k],
-                           x+w-9,y+29,'---',17,'#e2e6e3',True,True,anchor='e',maxwidth=w-34)
+            self.label(None,x+10,y+29,'ACT',9,'#a1a8a7',True,anchor='w')
+            self.label('actual:'+{'IAS':'actual_ias','HDG':'actual_hdg','ALT':'actual_alt','VS':'actual_vs'}[k],
+                       x+w-9,y+29,'---',17,'#e2e6e3',True,True,anchor='e',maxwidth=w-34)
             self.label(None,x+10,y+51,'SEL',9,'#a1a8a7',True,anchor='w')
             self.label('sel:'+k,x+w-9,y+51,'---',23,color,True,True,anchor='e',maxwidth=w-34)
         # Circular encoder: separate dark well, rim and highlighted inset.
@@ -772,6 +895,7 @@ class InstrumentFace:
         self.knob_parts[k]=(pointer,cx,cy,r)
         self.hit(('dial',k),x,y,w,h)
         if is_baro: self.hit(('readout','area_qnh'),x+4,y+57,w-8,18)
+        if k=='CRS': self.hit(('readout','gs_deviation'),x+4,y+64,w-8,17)
         self.hit(('knob',k),cx-r-8,cy-r-4,2*r+16,2*r+8)
 
     def key(self,label,x,y,w,h):
@@ -866,7 +990,7 @@ class InstrumentFace:
         self.set_text('nav0',self.nav[0],FMA_COLORS.get(self.monitor['colour'],'#a8d6df') if self.monitor['colour'] else '#a8d6df')
         # Brief decorative credit only in the secondary navigation text row.
         # Connection, GS/GP, AP modes, source, course and all warnings stay visible.
-        tribute=time.monotonic()<self.panel.tribute_until
+        tribute=time.monotonic()<self.panel.tribute_until and not self.monitor.get('vertical_alert')
         self.set_text('nav1',TRIBUTE if tribute else self.nav[1],
                       '#a4d8bc' if tribute else '#a9afad')
         v=self.values
@@ -890,6 +1014,10 @@ class InstrumentFace:
             self.set_text('actual:'+k,value)
         self.set_text('baro_inches',f'{v["qnh"]:.2f} inHg' if self.ready and 'qnh' in v else '---')
         readouts=v if self.ready else {}
+        actual_vs=readouts.get('actual_vs')
+        self.set_text('actual:actual_vs',f'{round(actual_vs):+d}' if actual_vs is not None else '---')
+        gs_text,gs_color=format_gs(readouts)
+        self.set_text('gs_deviation',gs_text,gs_color)
         area_text,area_color=format_area_qnh(readouts)
         self.set_text('area_qnh',area_text,area_color)
         for _,key,valid in DISTANCE_READOUTS:
@@ -902,7 +1030,8 @@ class InstrumentFace:
             self.canvas.coords(pointer,cx+(r-4)*scale*math.sin(angle),cy-(r-4)*scale*math.cos(angle),
                                cx+3*scale*math.sin(angle),cy-3*scale*math.cos(angle))
         for name,(label,mode) in self.monitor['slots'].items():
-            self.set_text('fma:'+name,label,FMA_COLORS[mode])
+            color=self.monitor.get('vertical_alert',mode) if name=='vert' else mode
+            self.set_text('fma:'+name,label,FMA_COLORS[color])
         for label in self.key_parts: self.paint_key(label)
         for i,dot in self.gear_parts.items():
             ratio=self.gear[i]
@@ -1037,7 +1166,7 @@ class Panel:
     def __init__(self):
         self.root=tk.Tk()
         self.root.withdraw()
-        self.root.title('Universal GA Autopilot • V2.9.5 UDP')
+        self.root.title('Universal GA Autopilot • V2.9.6 UDP')
         self.root.configure(bg='#141516')
         self.closing=False
         self.last_error_log=-10.
@@ -1070,6 +1199,7 @@ class Panel:
         self.values={}; self.wheel_remainder={}
         self._horn_process=None; self._horn_wav=gear_sound_path(); self.horn_on=False
         self.test_until=0; self.sound_enabled=tk.BooleanVar(value=True)
+        self.diagnostics=ApproachDiagnostics()
         self.face=InstrumentFace(self)
         self.root.report_callback_exception=self.callback_exception
         self.root.protocol('WM_DELETE_WINDOW',self.close)
@@ -1081,7 +1211,7 @@ class Panel:
             self.apply_mac_window()
             # Reapply when Aqua remaps the window, without grabbing focus.
             self.root.bind('<Map>',self.mac_mapped,add='+')
-        logger.info('v2.9.5 started: platform=%s, Tk=%s, native_mac=%s',
+        logger.info('v2.9.6 started: platform=%s, Tk=%s, native_mac=%s',
                     sys.platform,self.root.tk.call('info','patchlevel'),self.mac_native)
         self.poll()
     def toggle_night(self):
@@ -1167,7 +1297,7 @@ class Panel:
         self.face.status=message
         self.face.values={}
         self.face.nav=('Navigation source unknown','GPS mode unknown')
-        self.face.monitor=approach_monitor({})
+        self.face.monitor=self.diagnostics.observe({},approach_monitor({}),'',time.monotonic())
         self.face.gear=[None]*3
         try:
             self.update_gear({},'')
@@ -1236,6 +1366,9 @@ class Panel:
                 return False
             try:
                 self.sock.sendto(command_packet(item[1]),TARGET)
+                if item[1] in AP_COMMANDS:
+                    logger.info('AP CMD sent=%s state=%s',item[1],diagnostic_context({k:v for k,v in self.values.items()
+                                if time.monotonic()-self.received.get(k,float('-inf'))<FRESH_SECONDS}))
                 return True
             except OSError: self.ready=False
         return False
@@ -1286,8 +1419,12 @@ class Panel:
             return
         amount=steps*(STEPS[k][1]//STEPS[k][0] if coarse else 1)
         command=DIAL_COMMANDS[k]+('_up' if amount>0 else '_down')
+        sent=0
         for _ in range(min(abs(amount),40)):
-            self.enqueue(('cmd',command))
+            if not self.enqueue(('cmd',command)): break
+            sent+=1
+        if sent and k in ('ALT','VS'):
+            logger.info('AP DIAL sent=%s count=%d prior_selected=%s',command,sent,self.values.get(k))
     def poll(self):
         self.poll_job=None
         if self.closing: return
@@ -1312,7 +1449,7 @@ class Panel:
             fresh=self.telemetry_fresh(now)
             if (not fresh or any(now-self.received.get(k,float('-inf'))>=FRESH_SECONDS for k in OPTIONAL)) and now-self.last_sub>=2:
                 for idx,key in IDS.items():
-                    self.sock.sendto(subscription(idx,2 if key.startswith('icao') or key.startswith('bank') else 10),TARGET)
+                    self.sock.sendto(subscription(idx,2 if key.startswith('icao') or key.startswith('bank') or key in ('ap_type','single_axis') else 10),TARGET)
                 self.last_sub=now
             icao=''.join(chr(int(self.values.get(f'icao{i}',0))) for i in range(4) if 32<=self.values.get(f'icao{i}',0)<127)
             self.allowed=fresh and bool(icao)
@@ -1348,6 +1485,7 @@ class Panel:
             self.update_gear(v if self.ready else {},icao)
             profile=PROFILES.get(icao,{})
             monitor=approach_monitor(v if self.ready else {},self.source_pending is not None,self.source_failed is not None)
+            monitor=self.diagnostics.observe(v if self.ready else {},monitor,icao,time.monotonic())
             self.face.monitor=monitor
             # Optional aircraft profiles remain supplementary; never use a
             # custom lamp alone to claim a native LOC/GS capture.
@@ -1441,7 +1579,64 @@ def fma_self_test():
     check(dict(lat=('MODE ?',1)),nav=9)
     assert command_packet('NAV')==b'CMND\0sim/autopilot/NAV\0'
     assert command_packet('approach')==b'CMND\0sim/autopilot/approach\0'
-    print('PASS: native FMA readback, ILS arm/LOC/GS sequence, NAV2/VOR/GPS/BC, source side, signal loss, mode conflicts and stale data',flush=True)
+    # Test the actual v2.9.5 Warrior II symptom: loss of ALT while GS is armed.
+    class CaptureLog:
+        def __init__(self): self.entries=[]
+        def info(self,fmt,*args): self.entries.append(fmt%args)
+        def warning(self,fmt,*args): self.entries.append(fmt%args)
+    logs=CaptureLog()
+    diag=ApproachDiagnostics(logs)
+    loc_alt={**base,'heading':0,'nav':2,'gs':1,'approach':1,
+             'ap_bits':512|16384|1024,'actual_alt':1795,'ALT':1800,'actual_vs':0,'VS':0,
+             'gs1_dots_pilot':.6,'ground':0,'single_axis':0,'ap_type':8}
+    off={**loc_alt,'alt':0,'ap_bits':512|1024,'actual_alt':459,'actual_vs':-700,'VS':-700}
+    gs_cap={**loc_alt,**captured,'actual_alt':1027,'actual_vs':-350,'gs1_dots_pilot':-.1}
+    def observe(v,t,aircraft='P28A'):
+        return diag.observe(v,approach_monitor(v),aircraft,t)
+    assert 'vertical_alert' not in observe(loc_alt,0.)
+    observe(loc_alt,.25)
+    assert 'AP MODE' in logs.entries[-1] and 'actual_alt' in logs.entries[-1]
+    # A clean, short native handover never alerts.
+    assert 'vertical_alert' not in observe(off,.3)
+    assert 'vertical_alert' not in observe(gs_cap,.55)
+    observe(loc_alt,1.);observe(loc_alt,1.25)
+    assert 'vertical_alert' not in observe(off,1.3)
+    assert 'vertical_alert' not in observe(off,1.55)
+    warn=observe(off,2.)
+    assert warn['vertical_alert']==3 and warn['colour']==3 and 'ALT LOST | GS ARMED' in warn['primary']
+    assert warn['slots']['vert']==('OFF',0) and warn['slots']['appr']==('PARTIAL',1)
+    assert any('AP VERTICAL ALERT' in x and '"actual_vs":-700' in x for x in logs.entries)
+    count=len(logs.entries)
+    observe(dict(off,actual_vs=-680,actual_alt=450),2.2)
+    assert len(logs.entries)==count # no per-frame writes
+    recovered=observe(gs_cap,2.3)
+    assert recovered['slots']['vert']==('GS',2) and 'vertical_alert' not in recovered
+    assert 'AP VERTICAL ALERT CLEAR' in logs.entries[-1]
+    # Deliberate AP disengage, stale/conflicting data, ground and single-axis.
+    observe({},3.)
+    assert 'vertical_alert' not in observe(off,3.1)
+    assert 'vertical_alert' not in observe(dict(off,servos=0),4.)
+    assert 'vertical_alert' not in observe(dict(off,ground=1),5.)
+    assert 'vertical_alert' not in observe(dict(off,alt=2),6.)
+    single=dict(off,single_axis=1)
+    observe(single,7.)
+    assert observe(single,7.7)['vertical_alert']==1
+    observe({},8.)
+    observe(off,9.)
+    assert observe(off,9.7)['vertical_alert']==3
+    assert 'vertical_alert' not in observe(off,9.8,aircraft='C172')
+    assert gs_deviation(loc_alt)==.6 and format_gs(gs_cap)[0]=='GS -0.1 dot'
+    assert gs_deviation(dict(loc_alt,gs1_flag=1)) is None
+    assert gs_deviation(dict(loc_alt,bc=2)) is None
+    assert gs_deviation(dict(loc_alt,source=2)) is None
+    assert gs_deviation(dict(loc_alt,ian_mode=1,nav_src_ref=1)) is None
+    assert gs_deviation(dict(loc_alt,ap_side=1,source_copilot=1,nav2_freq=10990,
+                             gs2_flag=0,gs2_dots_copilot=-.8))==-.8
+    assert gs_deviation(dict(loc_alt,nav1_freq=11390)) is None
+    assert gs_deviation(dict(loc_alt,gs1_dots_pilot=float('nan'))) is None
+    assert format_gs({})[0]=='GS --- dot'
+    assert 'actual_vs' in OPTIONAL and 'actual_vs' not in REQUIRED
+    print('PASS: native FMA, source/CDI, normal capture vs sustained vertical loss, recovery, single-axis, stale/unknown, GS deviation and transition diagnostics',flush=True)
 
 def native_smoke_test(folder):
     # Internal build check: real bundled GUI and AppKit, isolated settings/UDP.
@@ -1518,10 +1713,25 @@ def native_smoke_test(folder):
         if command_packet('approach') not in drain(): raise RuntimeError('Native APPR command failed')
         values.update(nav=1,gs=1,approach=1,ap_bits=2|16384|256|1024)
         feed(); fma_value('lat_arm','LOC'); fma_value('vert_arm','GS'); no_writes()
-        values.update(heading=0,nav=2,ap_bits=512|16384|1024)
+        values.update(heading=0,nav=2,ap_bits=512|16384|1024,actual_vs=-120,VS=-700,gs1_dots_pilot=.7)
         feed(); fma_value('lat','LOC'); fma_value('vert_arm','GS'); no_writes()
-        values.update(alt=0,gs=2,approach=2,ap_bits=512|2048)
+        def displayed(key):
+            return panel.face.canvas.itemcget(panel.face.texts[key][0],'text')
+        if displayed('actual:actual_vs')!='-120' or displayed('sel:VS')!='-700':
+            raise RuntimeError('Actual and selected VSI readback failed')
+        if displayed('gs_deviation')!='GS +0.7 dot': raise RuntimeError('GS deviation readback failed')
+        # Induce the sustained native ALT-loss/GS-arm state, not an AP command.
+        values.update(alt=0,ap_bits=512|1024,actual_vs=-700)
+        feed(); fma_value('vert','OFF'); no_writes()
+        deadline=time.monotonic()+1.2
+        while time.monotonic()<deadline and panel.face.monitor.get('vertical_alert')!=3:
+            time.sleep(.08); feed()
+        if panel.face.monitor.get('vertical_alert')!=3 or 'ALT LOST' not in displayed('nav0'):
+            raise RuntimeError('Sustained vertical-mode loss warning failed')
+        no_writes()
+        values.update(alt=0,gs=2,approach=2,ap_bits=512|2048,gs1_dots_pilot=-.1)
         feed(); fma_value('lat','LOC'); fma_value('vert','GS'); fma_value('appr','CAPTURED'); no_writes()
+        if panel.face.monitor.get('vertical_alert'): raise RuntimeError('Mode loss alert did not clear on GS capture')
         values.update(nav1_horizontal=0,gs1_flag=1)
         feed(); fma_value('lat','LOC'); fma_value('vert','GS'); no_writes()
         if panel.face.monitor['colour']!=3: raise RuntimeError('Native FMA signal loss not shown')
