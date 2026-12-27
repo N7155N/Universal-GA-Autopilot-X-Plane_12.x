@@ -1,4 +1,4 @@
-"""Universal GA autopilot panel V3.1.5 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
+"""Universal GA autopilot panel V3.1.6 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
 import tkinter as tk
 from tkinter import font as tkfont
 import math
@@ -907,6 +907,7 @@ class InstrumentFace:
         self.right_press = None
         self.right_scrolled = False
         self.right_emulated = False
+        self.dial_hint=None
         self.operation = None
         self.redraw_job = None
         self.size = None
@@ -927,6 +928,7 @@ class InstrumentFace:
         # Tk Aqua numbers the physical right and middle buttons differently.
         aqua=self.root.tk.call('tk','windowingsystem')=='aqua'
         right=2 if aqua else 3
+        self.right_mask=0x100 << (right-1)
         self.canvas.bind(f'<Button-{right}>', self.secondary)
         self.canvas.bind(f'<ButtonRelease-{right}>', self.secondary_up)
         self.canvas.bind('<Button-3>' if aqua else '<Button-2>', self.middle)
@@ -1084,7 +1086,7 @@ class InstrumentFace:
             self.label('sel:'+k,x+w-9,y+51,'---',23,color,True,True,anchor='e',maxwidth=w-34)
         if k=='IAS': self.label('speed_hint',x+w/2,y+h-10,'1 / 5 KT',9,'#aab0ae',maxwidth=w-10)
         if k in ('HDG','ALT','VS'):
-            self.label(None,x+w/2,y+h-10,{'HDG':'1° / 5°','ALT':'100 / 1000 FT','VS':'100 / 500 FPM'}[k],
+            self.label('step:'+k,x+w/2,y+h-10,{'HDG':'1° / 5°','ALT':'100 / 1000 FT','VS':'100 / 500 FPM'}[k],
                        9,'#aab0ae',maxwidth=w-10)
         # Concentric encoder. Knurled outer ring = coarse; inner cap = fine.
         cx=x+w/2; cy=y+h-44; r=min(23,(h-72)/2)
@@ -1236,6 +1238,15 @@ class InstrumentFace:
             writable=k in self.panel.active_profile['dials'] and not (k=='IAS' and self.panel.speed_pending)
             self.set_text('sel:'+k,value,COLORS[k] if writable else '#858c8d')
         self.set_text('speed_hint','KT/M: middle click' if p['mach'] else '1 / 5 KT', '#aab0ae')
+        for k,normal,fine,coarse in (('HDG','1° / 5°','1° FINE','5° COARSE'),
+                                     ('ALT','100 / 1000 FT','100 FT FINE','1000 FT COARSE'),
+                                     ('VS','100 / 500 FPM','100 FPM','500 FPM')):
+            hint=self.dial_hint
+            if k in self.panel.dial_failed:
+                self.set_text('step:'+k,'NOT CONFIRMED','#ffc66d')
+            elif hint and hint[0]==k:
+                self.set_text('step:'+k,coarse if hint[1] else fine,'#ffc66d' if hint[1] else '#83d6e7')
+            else: self.set_text('step:'+k,normal,'#aab0ae')
         for k in ACTUAL:
             if not self.ready or k not in v: value='---'
             elif k=='qnh': value=f'{v[k]*33.8638866667:.0f}'
@@ -1309,6 +1320,9 @@ class InstrumentFace:
         cursors={'w':'sb_h_double_arrow','e':'sb_h_double_arrow','n':'sb_v_double_arrow','s':'sb_v_double_arrow',
                  'wn':'top_left_corner','en':'top_right_corner','ws':'bottom_left_corner','es':'bottom_right_corner'}
         action=self.at(e.x,e.y)
+        if action and action[0] in ('dial','knob') and action[1] in ('HDG','ALT','VS'):
+            self.show_dial_hint(action[1],bool(e.state&(1|self.right_mask)) or bool(self.right_press) or self.outer_ring(action[1],e.x,e.y))
+        elif self.dial_hint is not None: self.show_dial_hint(None)
         cursor=cursors.get(edge, '' if action and action[0]=='readout' else 'hand2' if action else 'fleur')
         try: self.canvas.configure(cursor=cursor)
         except tk.TclError: self.canvas.configure(cursor='')
@@ -1319,7 +1333,14 @@ class InstrumentFace:
         _,cx,cy,r=part
         distance=math.hypot(x-cx*self.sx,y-cy*self.sy)
         scale=min(self.sx,self.sy)
-        return r*.56*scale < distance <= r*scale
+        # Include the full visible rim/shadow and a small hit tolerance.
+        return r*.56*scale < distance <= (r+4)*scale
+
+    def show_dial_hint(self,k,coarse=False):
+        hint=(k,coarse) if k else None
+        if hint!=self.dial_hint:
+            self.dial_hint=hint
+            if self.size is not None: self.update_face()
 
     def cancel_secondary(self,e=None):
         self.right_press=None
@@ -1329,6 +1350,7 @@ class InstrumentFace:
     def leave(self,e):
         self.canvas.configure(cursor='')
         self.cancel_secondary()
+        self.show_dial_hint(None)
 
     def left_down(self,e):
         edge=self.edge(e.x,e.y)
@@ -1423,11 +1445,14 @@ class InstrumentFace:
     def wheel(self,e):
         if self.right_press: self.right_scrolled=True
         if not self.ready: return 'break'
-        x,y=e.x_root-self.canvas.winfo_rootx(),e.y_root-self.canvas.winfo_rooty()
+        # Canvas-local event coordinates avoid screen-origin/DPI mismatch
+        # for Windows and mixed-DPI multi-monitor setups.
+        x,y=e.x,e.y
         action=self.at(x,y)
         if not action or action[0] not in ('dial','knob'): return 'break'
         k=action[1]
-        coarse=bool(e.state&1) or bool(self.right_press) or self.outer_ring(k,x,y)
+        coarse=bool(e.state&(1|self.right_mask)) or bool(self.right_press) or self.outer_ring(k,x,y)
+        if k in ('HDG','ALT','VS'): self.show_dial_hint(k,coarse)
         key=(k,coarse)
         delta=(120 if e.delta>0 else -120) if IS_MAC and 0<abs(e.delta)<120 else e.delta
         total=self.panel.wheel_remainder.get(key,0)+delta
@@ -1440,7 +1465,7 @@ class Panel:
     def __init__(self):
         self.root=tk.Tk()
         self.root.withdraw()
-        self.root.title('Universal GA Autopilot • V3.1.5 UDP')
+        self.root.title('Universal GA Autopilot • V3.1.6 UDP')
         self.root.configure(bg='#141516')
         self.closing=False
         self.last_error_log=-10.
@@ -1478,6 +1503,7 @@ class Panel:
         self.sock=self.new_socket(self.target)
         self.received={}; self.last_sub=-10.; self.last_render=0.; self.poll_job=None
         self.values={}; self.wheel_remainder={}
+        self.dial_pending={}; self.dial_failed=set()
         self._horn_process=None; self._horn_wav=gear_sound_path(); self.horn_on=False
         self.test_until=0; self.sound_enabled=tk.BooleanVar(value=True)
         self.diagnostics=ApproachDiagnostics()
@@ -1492,7 +1518,7 @@ class Panel:
             self.apply_mac_window()
             # Reapply when Aqua remaps the window, without grabbing focus.
             self.root.bind('<Map>',self.mac_mapped,add='+')
-        logger.info('v3.1.5 started: platform=%s, Tk=%s, native_mac=%s',
+        logger.info('v3.1.6 started: platform=%s, Tk=%s, native_mac=%s',
                     sys.platform,self.root.tk.call('info','patchlevel'),self.mac_native)
         self.poll()
     def new_socket(self,target):
@@ -1687,6 +1713,7 @@ class Panel:
             return False
         if not self.telemetry_fresh():
             self.allowed=self.ready=False
+            self.dial_pending.clear(); self.dial_failed.clear()
             self.temporary_profile=None
             self.baro_pending=None
             self.source_pending=None
@@ -1701,6 +1728,7 @@ class Panel:
             self.last_error_log=now
     def invalidate(self,message):
         self.ready=self.allowed=False
+        self.dial_pending.clear(); self.dial_failed.clear()
         self.temporary_profile=None
         self.received.clear()
         self.values.clear()
@@ -1843,9 +1871,57 @@ class Panel:
         if self.enqueue(('cmd','knots_mach_toggle')):
             self.speed_pending=(1-int(v['mach_mode']),time.monotonic())
 
+    def dial_context(self,v):
+        return (profile_identity(v),anonymous_signature(v))
+
+    def set_selected_dial(self,k,steps,coarse,v):
+        # Only write the two documented writable native selector targets.
+        # Never write mode, servo, override or aircraft control datarefs.
+        if k not in ('HDG','ALT') or k not in v or not steps: return
+        now=time.monotonic()
+        context=self.dial_context(v)
+        current=v[k]
+        pending=self.dial_pending.get(k)
+        # Accumulate consecutive physical gestures while waiting for readback.
+        # The displayed value remains the actual simulator readback.
+        if pending and pending[2]==context and now-pending[1]<.75:
+            current=pending[0]
+        change=max(-40,min(40,steps)) * STEPS[k][1 if coarse else 0]
+        target=round(current)+change
+        target=target%360 if k=='HDG' else max(-1000,min(60000,target))
+        if target==current: return
+        try:
+            packet=struct.pack('<5sf500s',b'DREF\0',target,REFS[k].encode())
+            self.sock.sendto(packet,self.target)
+            self.dial_pending[k]=(target,now,context)
+            self.dial_failed.discard(k)
+            logger.info('AP SELECT %s %s step=%s prior=%s request=%s',k,'COARSE' if coarse else 'FINE',change,v[k],target)
+            self.last_render=0.
+        except OSError:
+            self.ready=False; self.dial_pending.clear()
+
+    def check_dial_readback(self,v,now):
+        context=self.dial_context(v)
+        for k,(target,sent,original) in list(self.dial_pending.items()):
+            if context!=original or k not in v or k not in self.current_policy(v)['dials']:
+                self.dial_pending.pop(k,None); self.dial_failed.discard(k)
+                continue
+            delta=abs((v[k]-target+180)%360-180) if k=='HDG' else abs(v[k]-target)
+            if delta<.1:
+                self.dial_pending.pop(k,None); self.dial_failed.discard(k)
+                logger.info('AP SELECT %s confirmed=%s',k,v[k])
+            elif now-sent>=.75:
+                self.dial_pending.pop(k,None); self.dial_failed.add(k)
+                logger.info('AP SELECT %s NOT CONFIRMED target=%s readback=%s',k,target,v[k])
+                self.last_render=0.
+
     def nudge(self,k,steps,coarse):
         if not self.commands_allowed(): return
-        if k not in self.current_policy(self.fresh_values())['dials']: return
+        v=self.fresh_values()
+        if k not in self.current_policy(v)['dials']: return
+        if k in ('HDG','ALT'):
+            self.set_selected_dial(k,steps,coarse,v)
+            return
         if k=='CRS':
             self.nudge_course(steps,coarse)
             return
@@ -1894,8 +1970,10 @@ class Panel:
                 self.last_sub=now
             self.allowed=fresh
             self.ready=self.allowed
+            if self.ready: self.check_dial_readback(self.fresh_values(now),now)
             if not self.ready:
                 self.face.cancel_secondary()
+                self.dial_pending.clear(); self.dial_failed.clear()
                 self.wheel_remainder.clear()
                 self.temporary_profile=None
                 self.baro_pending=None
@@ -1928,7 +2006,9 @@ class Panel:
             icao=aircraft_icao(v)
             current=self.current_policy(v) if self.ready else resolve_profile({},self.preferences)
             if current!=self.active_profile:
-                if current['identity']!=self.active_profile['identity']: self.speed_pending=None
+                if current['identity']!=self.active_profile['identity']:
+                    self.speed_pending=None
+                    self.dial_pending.clear(); self.dial_failed.clear()
                 self.active_profile=current
                 self.face.press=None
                 logger.info('PROFILE aircraft=%s native=%s selection=%s effective=%s single_axis=%s',
@@ -2425,8 +2505,8 @@ def native_smoke_test(folder):
         values.update(toga_lat=0,toga_vert=0,mach_mode=0,speed_target=120)
         feed();drain()
         # Regression: generic/Baron ALT hold without ALT SEL used to lock
-        # the encoder. Actual GUI click and coarse wheel dispatch only native
-        # altitude increment/decrement, never altitude capture or dataref writes.
+        # the encoder. Both fine and coarse gestures write only the native
+        # selected altitude target and never capture, mode or servo state.
         values.update({f'icao{i}':ord(c) for i,c in enumerate('BE58')})
         values.update(ap_type=0,single_axis=0,ap_override=0,ALT=370,actual_alt=372,alt=0,ap_bits=128|4)
         feed();drain()
@@ -2442,20 +2522,25 @@ def native_smoke_test(folder):
         values.update(alt=1,ap_bits=4|16|32,vs=2);feed();drain()
         if panel.face.modes['ALT SEL']!=1: raise RuntimeError('Native altitude arm not annunciated')
         values.update(alt=0,ap_bits=128|4,vs=0);feed();drain()
+        def expect_selected(k,target):
+            packets=[]
+            deadline=time.monotonic()+.4
+            while time.monotonic()<deadline:
+                packets.extend(p for p in drain() if p.startswith((b'CMND',b'DREF')))
+                if packets: break
+                time.sleep(.01)
+            expected=struct.pack('<5sf500s',b'DREF\0',target,REFS[k].encode())
+            if packets!=[expected]: raise RuntimeError(f'Expected exactly one {k} selector write for {target}')
         click(('knob','ALT'))
-        packets=[p for p in drain() if p.startswith((b'CMND',b'DREF'))]
-        if packets!=[command_packet('altitude_up')]:
-            raise RuntimeError('Baron altitude encoder did not send exactly one native altitude increment')
+        expect_selected('ALT',470)
         if panel.face.canvas.itemcget(panel.face.texts['sel:ALT'][0],'text')!='370':
             raise RuntimeError('Altitude readout changed before simulator acknowledgement')
         # Simulator-authoritative readback, not optimistic local update.
         values['ALT']=470;feed();drain()
         if panel.face.canvas.itemcget(panel.face.texts['sel:ALT'][0],'text')!='470':
             raise RuntimeError('Altitude readback did not update')
-        panel.nudge('ALT',-1,True)
-        packets=[p for p in drain() if p.startswith((b'CMND',b'DREF'))]
-        if packets!=[command_packet('altitude_down')]*10:
-            raise RuntimeError('Coarse altitude encoder sent incorrect native commands')
+        assert not panel.dial_pending
+        values.update(HDG=358,ALT=2500);feed();drain()
         def wheel_at(k,outer=False,shift=False,down=False):
             _,cx,cy,r=panel.face.knob_parts[k]
             x=round(cx*panel.face.sx+(r*.78*min(panel.face.sx,panel.face.sy) if outer else 0))
@@ -2475,22 +2560,31 @@ def native_smoke_test(folder):
                 time.sleep(.01)
             if packets!=[command_packet(command)]*count:
                 raise RuntimeError(f'Concentric encoder {command}: expected {count}, got {len(packets)}')
-        wheel_at('HDG');expect_dial('heading_up',1)
-        wheel_at('HDG',outer=True);expect_dial('heading_up',5)
-        wheel_at('HDG',shift=True,down=True);expect_dial('heading_down',5)
-        wheel_at('ALT');expect_dial('altitude_up',1)
-        wheel_at('ALT',outer=True);expect_dial('altitude_up',10)
+        wheel_at('HDG');expect_selected('HDG',359)
+        wheel_at('HDG',outer=True);expect_selected('HDG',4)
+        wheel_at('HDG',shift=True,down=True);expect_selected('HDG',359)
+        values['HDG']=359;feed();drain()
+        wheel_at('ALT');expect_selected('ALT',2600)
+        wheel_at('ALT',outer=True);expect_selected('ALT',3600)
+        if displayed('sel:ALT')!='2500': raise RuntimeError('Unconfirmed selected altitude shown')
+        values['ALT']=3600;feed();drain()
         x,y=center(('knob','ALT'))
         right=2 if panel.root.tk.call('tk','windowingsystem')=='aqua' else 3
         panel.face.canvas.event_generate(f'<Button-{right}>',x=x,y=y)
         no_writes()
-        wheel_at('ALT',down=True);expect_dial('altitude_down',10)
+        wheel_at('ALT',down=True);expect_selected('ALT',2600)
         panel.face.canvas.event_generate(f'<ButtonRelease-{right}>',x=x,y=y)
         no_writes()
-        wheel_at('ALT');expect_dial('altitude_up',1)
+        wheel_at('ALT');expect_selected('ALT',2700)
         panel.face.canvas.event_generate(f'<Button-{right}>',x=x,y=y)
         panel.face.canvas.event_generate(f'<ButtonRelease-{right}>',x=x,y=y)
-        expect_dial('altitude_down',1)
+        expect_selected('ALT',2600)
+        values['ALT']=2600;feed();drain()
+        wheel_at('HDG',outer=True);expect_selected('HDG',4)
+        # Simulate an aircraft that ignores the selector write.
+        time.sleep(.8);feed();no_writes()
+        if 'HDG' not in panel.dial_failed or displayed('sel:HDG')!='359':
+            raise RuntimeError('Missing selector acknowledgement not detected')
         wheel_at('VS',outer=True);expect_dial('vertical_speed_up',5)
         wheel_at('CRS',outer=True);expect_dial('sim/radios/obs1_up',5)
         values['single_axis']=1;feed();drain()
