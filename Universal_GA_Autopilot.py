@@ -1087,7 +1087,7 @@ class InstrumentFace:
             self.label(None,x+w/2,y+h-10,{'HDG':'1° / 5°','ALT':'100 / 1000 FT','VS':'100 / 500 FPM'}[k],
                        9,'#aab0ae',maxwidth=w-10)
         # Concentric encoder. Knurled outer ring = coarse; inner cap = fine.
-        cx=x+w/2; cy=y+h-39; r=min(23,(h-72)/2)
+        cx=x+w/2; cy=y+h-44; r=min(23,(h-72)/2)
         if is_baro: cy-=3
         self.circle(cx,cy+2,r+3,fill='#020303',outline='#191b1c')
         self.circle(cx,cy,r,fill='#737776',outline='#101112')
