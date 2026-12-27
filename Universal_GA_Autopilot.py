@@ -1,4 +1,4 @@
-"""Universal GA autopilot panel V3.1.4 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
+"""Universal GA autopilot panel V3.1.5 — X-Plane 12.4, Windows/macOS/Linux, simulation only."""
 import tkinter as tk
 from tkinter import font as tkfont
 import math
@@ -35,7 +35,7 @@ BASE_BUTTONS=tuple(BUTTONS)
 BUTTONS += [('VNV','vnav','vnav'),('LNAV','gpss','gpss'),('VNAV','FMS','fms_vnav'),
             ('A/T ARM','autothrottle_arm','at_arm'),('A/T SPD','autothrottle_on','at_speed'),
             ('A/T OFF','autothrottle_hard_off','at_off')]
-STEPS={'IAS':(1,10,0,350),'HDG':(1,10,0,359),'CRS':(1,10,0,359),'ALT':(100,1000,-1000,40000),'VS':(100,500,-6000,6000)}
+STEPS={'IAS':(1,5,0,350),'HDG':(1,5,0,359),'CRS':(1,5,0,359),'ALT':(100,1000,-1000,40000),'VS':(100,500,-6000,6000)}
 DIAL_COMMANDS={'IAS':'airspeed','HDG':'heading','ALT':'altitude','VS':'vertical_speed'}
 # Native pilot HSI source commands. Display only confirmed simulator state.
 SOURCE_NAMES={0:'NAV1',1:'NAV2',2:'GPS'}
@@ -904,6 +904,9 @@ class InstrumentFace:
         self.modes = {label:0 for label,_,_ in BUTTONS}
         self.gear = [None]*3
         self.press = None
+        self.right_press = None
+        self.right_scrolled = False
+        self.right_emulated = False
         self.operation = None
         self.redraw_job = None
         self.size = None
@@ -919,13 +922,17 @@ class InstrumentFace:
         self.canvas.bind('<B1-Motion>', self.drag)
         self.canvas.bind('<ButtonRelease-1>', self.left_up)
         self.canvas.bind('<Motion>', self.motion)
-        self.canvas.bind('<Leave>', lambda e:self.canvas.configure(cursor=''))
+        self.canvas.bind('<Leave>', self.leave)
+        self.canvas.bind('<FocusOut>', self.cancel_secondary)
         # Tk Aqua numbers the physical right and middle buttons differently.
         aqua=self.root.tk.call('tk','windowingsystem')=='aqua'
-        self.canvas.bind('<Button-2>' if aqua else '<Button-3>', self.secondary)
+        right=2 if aqua else 3
+        self.canvas.bind(f'<Button-{right}>', self.secondary)
+        self.canvas.bind(f'<ButtonRelease-{right}>', self.secondary_up)
         self.canvas.bind('<Button-3>' if aqua else '<Button-2>', self.middle)
         if aqua:
-            self.canvas.bind('<Control-Button-1>', self.secondary)
+            self.canvas.bind('<Control-Button-1>', lambda e:self.secondary(e,emulated=True))
+            self.canvas.bind('<Control-ButtonRelease-1>', self.secondary_up)
         self.canvas.bind('<MouseWheel>', self.wheel)
         self.canvas.bind('<Shift-MouseWheel>', self.wheel)
         if IS_LINUX:
@@ -1075,16 +1082,27 @@ class InstrumentFace:
                        x+w-9,y+29,'---',17,'#e2e6e3',True,True,anchor='e',maxwidth=w-34)
             self.label('ias_sel_label' if k=='IAS' else None,x+10,y+51,'SEL',9,'#a1a8a7',True,anchor='w')
             self.label('sel:'+k,x+w-9,y+51,'---',23,color,True,True,anchor='e',maxwidth=w-34)
-        if k=='IAS': self.label('speed_hint',x+w/2,y+h-10,'',9,'#aab0ae',maxwidth=w-10)
-        # Circular encoder: separate dark well, rim and highlighted inset.
-        cx=x+w/2; cy=y+h-36; r=min(21,(h-72)/2)
-        if is_baro: cy-=4
+        if k=='IAS': self.label('speed_hint',x+w/2,y+h-10,'1 / 5 KT',9,'#aab0ae',maxwidth=w-10)
+        if k in ('HDG','ALT','VS'):
+            self.label(None,x+w/2,y+h-10,{'HDG':'1° / 5°','ALT':'100 / 1000 FT','VS':'100 / 500 FPM'}[k],
+                       9,'#aab0ae',maxwidth=w-10)
+        # Concentric encoder. Knurled outer ring = coarse; inner cap = fine.
+        cx=x+w/2; cy=y+h-39; r=min(23,(h-72)/2)
+        if is_baro: cy-=3
         self.circle(cx,cy+2,r+3,fill='#020303',outline='#191b1c')
-        self.circle(cx,cy,r,fill='#858786',outline='#101112')
-        self.circle(cx,cy,r-2,fill='#313333',outline='#1b1c1c')
-        self.circle(cx,cy-1,r-5,fill='#505252',outline='#646665')
-        self.circle(cx,cy-2,r-9,fill='#444646',outline='#484a4a')
-        pointer=self.line((cx,cy-r+4,cx,cy-3),fill=color,width=max(2,round(min(self.sx,self.sy)*2)))
+        self.circle(cx,cy,r,fill='#737776',outline='#101112')
+        self.circle(cx,cy,r-2,fill='#414445',outline='#777b7b')
+        for i in range(24):
+            a=i*math.tau/24
+            scale=min(self.sx,self.sy)
+            self.canvas.create_line(cx*self.sx+(r-6)*scale*math.sin(a),cy*self.sy-(r-6)*scale*math.cos(a),
+                                    cx*self.sx+(r-2)*scale*math.sin(a),cy*self.sy-(r-2)*scale*math.cos(a),
+                                    fill=self.colour('#202324'))
+        inner=r*.56
+        self.circle(cx,cy+1,inner+2,fill='#151718',outline='#101112')
+        self.circle(cx,cy,inner,fill='#575a5b',outline='#858989')
+        self.circle(cx,cy-1,inner-3,fill='#444748',outline='#4e5152')
+        pointer=self.line((cx,cy-inner+3,cx,cy-3),fill=color,width=max(2,round(min(self.sx,self.sy)*2)))
         self.knob_parts[k]=(pointer,cx,cy,r)
         self.hit(('dial',k),x,y,w,h)
         if is_baro: self.hit(('readout','area_qnh'),x+4,y+57,w-8,18)
@@ -1143,7 +1161,7 @@ class InstrumentFace:
             x=w-69+i*21
             self.circle(x,y,9,fill='#171819',outline='#757777')
             self.gear_parts[i]=self.circle(x,y,6,fill='#555555',outline='#242525')
-        self.label(None,w-15,y+15,'Wheel: adjust · Shift: coarse',10,'#bfc2be',anchor='e')
+        self.label(None,w-15,y+15,'Outer / right hold: coarse',10,'#bfc2be',anchor='e')
 
     def draw(self):
         self.redraw_job=None
@@ -1217,7 +1235,7 @@ class InstrumentFace:
                 value=f'M{target:.2f}' if isinstance(target,(int,float)) and 0<target<2 else '---'
             writable=k in self.panel.active_profile['dials'] and not (k=='IAS' and self.panel.speed_pending)
             self.set_text('sel:'+k,value,COLORS[k] if writable else '#858c8d')
-        self.set_text('speed_hint','KT/M: middle click' if p['mach'] else '', '#aab0ae')
+        self.set_text('speed_hint','KT/M: middle click' if p['mach'] else '1 / 5 KT', '#aab0ae')
         for k in ACTUAL:
             if not self.ready or k not in v: value='---'
             elif k=='qnh': value=f'{v[k]*33.8638866667:.0f}'
@@ -1239,7 +1257,7 @@ class InstrumentFace:
             angle=math.radians(course or 0) if k=='CRS' else math.radians((v.get(k,0)*33.8638866667 if k=='qnh' else v.get(k,0)/STEPS[k][0])*15) if self.ready else 0
             scale=min(self.sx,self.sy)
             cx,cy=x*self.sx,y*self.sy
-            self.canvas.coords(pointer,cx+(r-4)*scale*math.sin(angle),cy-(r-4)*scale*math.cos(angle),
+            self.canvas.coords(pointer,cx+(r*.56-3)*scale*math.sin(angle),cy-(r*.56-3)*scale*math.cos(angle),
                                cx+3*scale*math.sin(angle),cy-3*scale*math.cos(angle))
         for name,(label,mode) in self.monitor['slots'].items():
             color=self.monitor.get('vertical_alert',mode) if name=='vert' else mode
@@ -1295,6 +1313,23 @@ class InstrumentFace:
         try: self.canvas.configure(cursor=cursor)
         except tk.TclError: self.canvas.configure(cursor='')
 
+    def outer_ring(self,k,x,y):
+        part=self.knob_parts.get(k)
+        if not part: return False
+        _,cx,cy,r=part
+        distance=math.hypot(x-cx*self.sx,y-cy*self.sy)
+        scale=min(self.sx,self.sy)
+        return r*.56*scale < distance <= r*scale
+
+    def cancel_secondary(self,e=None):
+        self.right_press=None
+        self.right_scrolled=False
+        self.right_emulated=False
+
+    def leave(self,e):
+        self.canvas.configure(cursor='')
+        self.cancel_secondary()
+
     def left_down(self,e):
         edge=self.edge(e.x,e.y)
         action=None if edge else self.at(e.x,e.y)
@@ -1326,6 +1361,7 @@ class InstrumentFace:
         return 'break'
 
     def left_up(self,e):
+        if self.right_emulated: return self.secondary_up(e)
         if self.operation:
             self.operation=None
             return 'break'
@@ -1343,22 +1379,35 @@ class InstrumentFace:
             command=next(c for label,c,_ in BUTTONS if label==k)
             self.panel.enqueue(('cmd',command))
         elif kind=='knob' or (kind=='dial' and k in ('qnh','CRS')):
-            self.panel.nudge(k,1,bool(e.state&1))
+            self.panel.nudge(k,1,bool(e.state&1) or self.outer_ring(k,e.x,e.y))
         return 'break'
 
-    def secondary(self,e):
+    def secondary(self,e,emulated=False):
         self.press=None
+        self.cancel_secondary()
         action=self.at(e.x,e.y)
         if action and action[0] in ('dial','knob'):
-            k=action[1]
-            if IS_MAC and k=='qnh' and e.state&1: self.panel.set_baro(29.92*33.8638866667)
-            elif IS_MAC and k=='CRS' and e.state&1: self.panel.cycle_source()
-            elif IS_MAC and k=='IAS' and e.state&1: self.panel.toggle_speed_units()
-            else: self.panel.nudge(k,-1,bool(e.state&1))
+            # Defer the old right-click decrement until release. A wheel
+            # gesture consumes the click, preventing an unwanted extra step.
+            self.right_press=(action,bool(e.state&1))
+            self.right_emulated=emulated
+        return 'break'
+
+    def secondary_up(self,e):
+        pending=self.right_press
+        scrolled=self.right_scrolled
+        self.cancel_secondary()
+        if not pending or scrolled or pending[0]!=self.at(e.x,e.y): return 'break'
+        (kind,k),shift=pending
+        if IS_MAC and k=='qnh' and shift: self.panel.set_baro(29.92*33.8638866667)
+        elif IS_MAC and k=='CRS' and shift: self.panel.cycle_source()
+        elif IS_MAC and k=='IAS' and shift: self.panel.toggle_speed_units()
+        else: self.panel.nudge(k,-1,shift or self.outer_ring(k,e.x,e.y))
         return 'break'
 
     def middle(self,e):
         self.press=None
+        self.cancel_secondary()
         action=self.at(e.x,e.y)
         if action and action[0] in ('dial','knob'):
             if action[1]=='qnh': self.panel.set_baro(29.92*33.8638866667)
@@ -1372,10 +1421,14 @@ class InstrumentFace:
         return self.wheel(e)
 
     def wheel(self,e):
+        if self.right_press: self.right_scrolled=True
         if not self.ready: return 'break'
-        action=self.at(e.x_root-self.canvas.winfo_rootx(),e.y_root-self.canvas.winfo_rooty())
+        x,y=e.x_root-self.canvas.winfo_rootx(),e.y_root-self.canvas.winfo_rooty()
+        action=self.at(x,y)
         if not action or action[0] not in ('dial','knob'): return 'break'
-        k=action[1]; coarse=bool(e.state&1); key=(k,coarse)
+        k=action[1]
+        coarse=bool(e.state&1) or bool(self.right_press) or self.outer_ring(k,x,y)
+        key=(k,coarse)
         delta=(120 if e.delta>0 else -120) if IS_MAC and 0<abs(e.delta)<120 else e.delta
         total=self.panel.wheel_remainder.get(key,0)+delta
         steps=int(total/120)
@@ -1387,7 +1440,7 @@ class Panel:
     def __init__(self):
         self.root=tk.Tk()
         self.root.withdraw()
-        self.root.title('Universal GA Autopilot • V3.1.4 UDP')
+        self.root.title('Universal GA Autopilot • V3.1.5 UDP')
         self.root.configure(bg='#141516')
         self.closing=False
         self.last_error_log=-10.
@@ -1439,7 +1492,7 @@ class Panel:
             self.apply_mac_window()
             # Reapply when Aqua remaps the window, without grabbing focus.
             self.root.bind('<Map>',self.mac_mapped,add='+')
-        logger.info('v3.1.4 started: platform=%s, Tk=%s, native_mac=%s',
+        logger.info('v3.1.5 started: platform=%s, Tk=%s, native_mac=%s',
                     sys.platform,self.root.tk.call('info','patchlevel'),self.mac_native)
         self.poll()
     def new_socket(self,target):
@@ -1659,6 +1712,8 @@ class Panel:
         self.last_render=0.
         self.active_profile=resolve_profile({},self.preferences)
         self.face.ready=False
+        self.face.cancel_secondary()
+        self.wheel_remainder.clear()
         self.face.status=message
         self.face.values={}
         self.face.nav=('Navigation source unknown','GPS mode unknown')
@@ -1769,7 +1824,7 @@ class Panel:
         if not self.commands_allowed() or self.source_pending is not None or self.source_failed is not None: return
         source,value,_,writable=course_state(self.fresh_navigation())
         if not writable: return
-        amount=steps*(10 if coarse else 1)
+        amount=steps*(STEPS['CRS'][1] if coarse else 1)
         if not amount: return
         command=COURSE_COMMANDS[source]+('_up' if amount>0 else '_down')
         for _ in range(min(abs(amount),40)):
@@ -1840,6 +1895,8 @@ class Panel:
             self.allowed=fresh
             self.ready=self.allowed
             if not self.ready:
+                self.face.cancel_secondary()
+                self.wheel_remainder.clear()
                 self.temporary_profile=None
                 self.baro_pending=None
                 self.source_pending=None
@@ -2399,7 +2456,45 @@ def native_smoke_test(folder):
         packets=[p for p in drain() if p.startswith((b'CMND',b'DREF'))]
         if packets!=[command_packet('altitude_down')]*10:
             raise RuntimeError('Coarse altitude encoder sent incorrect native commands')
+        def wheel_at(k,outer=False,shift=False,down=False):
+            _,cx,cy,r=panel.face.knob_parts[k]
+            x=round(cx*panel.face.sx+(r*.78*min(panel.face.sx,panel.face.sy) if outer else 0))
+            y=round(cy*panel.face.sy)
+            if IS_LINUX:
+                event=('<Shift-Button-' if shift else '<Button-')+('5' if down else '4')+'>'
+                panel.face.canvas.event_generate(event,x=x,y=y)
+            else:
+                panel.face.canvas.event_generate('<Shift-MouseWheel>' if shift else '<MouseWheel>',x=x,y=y,delta=-120 if down else 120)
+            panel.root.update()
+        def expect_dial(command,count):
+            packets=[]
+            deadline=time.monotonic()+.4
+            while time.monotonic()<deadline:
+                packets.extend(p for p in drain() if p.startswith((b'CMND',b'DREF')))
+                if len(packets)>=count: break
+                time.sleep(.01)
+            if packets!=[command_packet(command)]*count:
+                raise RuntimeError(f'Concentric encoder {command}: expected {count}, got {len(packets)}')
+        wheel_at('HDG');expect_dial('heading_up',1)
+        wheel_at('HDG',outer=True);expect_dial('heading_up',5)
+        wheel_at('HDG',shift=True,down=True);expect_dial('heading_down',5)
+        wheel_at('ALT');expect_dial('altitude_up',1)
+        wheel_at('ALT',outer=True);expect_dial('altitude_up',10)
+        x,y=center(('knob','ALT'))
+        right=2 if panel.root.tk.call('tk','windowingsystem')=='aqua' else 3
+        panel.face.canvas.event_generate(f'<Button-{right}>',x=x,y=y)
+        no_writes()
+        wheel_at('ALT',down=True);expect_dial('altitude_down',10)
+        panel.face.canvas.event_generate(f'<ButtonRelease-{right}>',x=x,y=y)
+        no_writes()
+        wheel_at('ALT');expect_dial('altitude_up',1)
+        panel.face.canvas.event_generate(f'<Button-{right}>',x=x,y=y)
+        panel.face.canvas.event_generate(f'<ButtonRelease-{right}>',x=x,y=y)
+        expect_dial('altitude_down',1)
+        wheel_at('VS',outer=True);expect_dial('vertical_speed_up',5)
+        wheel_at('CRS',outer=True);expect_dial('sim/radios/obs1_up',5)
         values['single_axis']=1;feed();drain()
+        wheel_at('ALT',outer=True);no_writes()
         click(('knob','ALT'));click(('key','ALT SEL'));click(('key','VS'));no_writes()
         if panel.enqueue(('cmd','altitude_up')):
             raise RuntimeError('Confirmed single-axis AP allowed altitude change')
@@ -2410,7 +2505,7 @@ def native_smoke_test(folder):
             panel.change_target(peer.getsockname())
             if old_socket.fileno()!=-1 or panel.ready or panel.target!=peer.getsockname() or panel.enqueue(('cmd','NAV')):
                 raise RuntimeError('UDP endpoint switch failed or allowed stale commands')
-        logger.info('PASS: bundled native window, AppKit, adaptive profiles, UDP endpoint switch, FMA ILS and signal loss, native NAV/APPR/CDI interlock, NL lighting and WAV; accessory=%s',panel.mac_accessory)
+        logger.info('PASS: bundled native window, AppKit, adaptive profiles, UDP endpoint switch, FMA ILS and signal loss, native NAV/APPR/CDI interlock, NL lighting, concentric rotary gestures, and WAV; accessory=%s',panel.mac_accessory)
         (Path(folder)/'smoke-passed').write_text('OK',encoding='utf-8')
     except Exception:
         logger.exception('Native smoke check failed')
