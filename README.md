@@ -1,6 +1,12 @@
-# Universal GA Autopilot v3.1.5 — private release project
+# Universal GA Autopilot v3.1.6 — private release project
 
 A standalone desktop autopilot panel for X-Plane 12, using native UDP (localhost port 49000 by default; configurable for a trusted local network). No FlyWithLua or telemetry bridge is required.
+
+## V3.1.6 — Exact heading and altitude selector correction
+
+- HDG (1°/5°) and ALT (100/1000 ft) now send one absolute native selector target per deliberate gesture instead of a burst of identical increment commands. No AP mode, servo or override writes. Other selectors retain existing native commands.
+- Canvas-local wheel coordinates, wider outer-ring hit tolerance, right-button state support and visible FINE/COARSE hints. Actual selected values remain simulator readback; if the target is not acknowledged the dial shows NOT CONFIRMED. Custom aircraft may reject native selector writes.
+- The regression check verifies exact target payloads, heading wraparound, rapid consecutive adjustments, right release, ignored writes and single-axis interlocks. Live simulator verification remains required.
 
 ## V3.1.5 — Enhanced rotary controls
 
@@ -96,9 +102,9 @@ Go to **Actions → Build Universal GA Autopilot → Run workflow**. Select all 
 
 | Platform | Release file |
 |---|---|
-| Windows x64 | `Universal_GA_Autopilot_v3.1.5_Windows_x64.exe` |
-| Apple Silicon Mac | `Universal_GA_Autopilot_v3.1.5_AppleSilicon.dmg` |
-| Linux x64 | `Universal_GA_Autopilot_v3.1.5_Linux_x64.tar.gz` |
+| Windows x64 | `Universal_GA_Autopilot_v3.1.6_Windows_x64.exe` |
+| Apple Silicon Mac | `Universal_GA_Autopilot_v3.1.6_AppleSilicon.dmg` |
+| Linux x64 | `Universal_GA_Autopilot_v3.1.6_Linux_x64.tar.gz` |
 
 Users need only the corresponding native download. On macOS, open the DMG and drag the app to Applications. On Linux, extract the tar.gz and run the native executable; a graphical desktop and a compatible glibc-based system (Ubuntu 22.04 or newer baseline) are required. No Python installation or X-Plane file modifications are necessary. For affected users, remove only the old TelemetryBridge_AutoGate_v05.lua from FlyWithLua's active Scripts directory before restarting X-Plane.
 
