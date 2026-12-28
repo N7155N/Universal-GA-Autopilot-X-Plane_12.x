@@ -1,4 +1,4 @@
-# Universal GA Autopilot v3.1.6 — private release project
+# Universal GA Autopilot v3.1.6 — release project
 
 A standalone desktop autopilot panel for X-Plane 12, using native UDP (localhost port 49000 by default; configurable for a trusted local network). No FlyWithLua or telemetry bridge is required.
 
@@ -116,7 +116,7 @@ Users need only the corresponding native download. On macOS, open the DMG and dr
 - Internal error log: `~/Library/Logs/Universal_GA_Autopilot.log` on macOS; `~/.universal_ga_autopilot.log` on Windows/Linux. It rotates at 128 KB. No additional user installation.
 - Existing 3D appearance, QNH, DME/GPS distances, UDP controls and gear-warning WAV retained.
 
-Native executable architecture and packaging are checked during the build. The Mac app is ad-hoc signed, not Apple-notarised; Windows is unsigned. Confirm real X-Plane operation before public distribution. Audiovisual gear warning remains supported on Windows and macOS as previously implemented; Linux retains visual indication only. All source remains private; no third-party redistribution or licence is implied.
+Native executable architecture and packaging are checked during the build. The Mac app is ad-hoc signed, not Apple-notarised; Windows is unsigned. Confirm real X-Plane operation before public distribution. Audiovisual gear warning remains supported on Windows and macOS as previously implemented; Linux retains visual indication only. The project’s original source code and documentation are available under the [MIT License](LICENSE). Third-party materials and dependencies remain subject to their own licences.
 
 Settings and optional aircraft profiles are read defensively; malformed or missing JSON falls back to defaults. The original PCM gear-warning WAV is embedded in each native build.
 
